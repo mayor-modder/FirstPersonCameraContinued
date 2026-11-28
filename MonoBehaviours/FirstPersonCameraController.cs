@@ -92,7 +92,9 @@ namespace FirstPersonCameraContinued.MonoBehaviours
         private float storedAmbienceVolume;
         private Action? restoreCameraState;
         private Vector3? exitPivot;
+        private Vector3? exitFocus;
         private Entity entryNativeFollow;
+        private Entity exitNativeFollow;
 
         private CameraDataModel _model;
         private CameraInput _input;
@@ -153,6 +155,8 @@ namespace FirstPersonCameraContinued.MonoBehaviours
         private void InternalUpdate( )
         {
             _transformer.Apply( );
+            if (_model.IsTransitioningOut)
+                RefreshExitIfNativeFollowLost();
             _rig.Update( _model.Mode == CameraMode.Follow );
 
             AudioManager.instance?.UpdateAudioListener( transform.position, _rig.RigTransform.rotation );
@@ -197,9 +201,17 @@ namespace FirstPersonCameraContinued.MonoBehaviours
                 Debug.Log( "IsTransitioningOut" );
 
             if (isEnabled)
+            {
+                exitPivot = null;
+                exitFocus = null;
+                exitNativeFollow = Entity.Null;
                 CaptureCameraState();
+            }
+            else
+            {
+                PrepareCameraExit();
+            }
 
-            exitPivot = isEnabled ? null : _rig.PrepareExit(GetExitPivot(), MatchesCurrentFollow(entryNativeFollow));
             _rig.SetActive(isEnabled);
 
             // Update base position of FPS camera
@@ -246,6 +258,29 @@ namespace FirstPersonCameraContinued.MonoBehaviours
             return (Vector3)position;
         }
 
+        private void PrepareCameraExit()
+        {
+            exitFocus = GetExitPivot();
+            exitNativeFollow = MatchesCurrentFollow(entryNativeFollow) && NativeFollowExists(entryNativeFollow)
+                ? entryNativeFollow : Entity.Null;
+            exitPivot = _rig.PrepareExit(exitFocus, exitNativeFollow != Entity.Null);
+        }
+
+        private void RefreshExitIfNativeFollowLost()
+        {
+            if (exitNativeFollow == Entity.Null || NativeFollowExists(exitNativeFollow))
+                return;
+
+            exitNativeFollow = Entity.Null;
+            exitPivot = _rig.PrepareExit(exitFocus, false);
+        }
+
+        private static bool NativeFollowExists(Entity entity)
+        {
+            var world = World.DefaultGameObjectInjectionWorld;
+            return entity != Entity.Null && world != null && world.IsCreated && world.EntityManager.Exists(entity);
+        }
+
         private void CaptureCameraState()
         {
             if (restoreCameraState != null)
@@ -278,11 +313,9 @@ namespace FirstPersonCameraContinued.MonoBehaviours
             {
                 if (camera == null || orbit == null) return;
                 _cameraUpdateSystem.activeCameraController = camera;
-                var world = World.DefaultGameObjectInjectionWorld;
-                // An older native follow must not pull the camera away from the ride we just ended.
-                bool resumeFollow = !exitPivot.HasValue || MatchesCurrentFollow(followedEntity);
-                orbit.followedEntity = resumeFollow && world != null && world.IsCreated && world.EntityManager.Exists(followedEntity)
-                    ? followedEntity : Entity.Null;
+                RefreshExitIfNativeFollowLost();
+                var nativeFollow = exitPivot.HasValue ? exitNativeFollow : followedEntity;
+                orbit.followedEntity = NativeFollowExists(nativeFollow) ? nativeFollow : Entity.Null;
                 camera.pivot = exitPivot ?? pivot;
                 if (orbitRotation.HasValue && orbit.mode == OrbitCameraController.Mode.PhotoMode && orbit.followedEntity != Entity.Null)
                     orbitRotationField?.SetValue(orbit, orbitRotation.Value);

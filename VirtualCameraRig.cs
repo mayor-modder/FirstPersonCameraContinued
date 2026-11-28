@@ -1,6 +1,8 @@
 ﻿using Cinemachine;
 using FirstPersonCameraContinued.DataModels;
+using Game;
 using Game.Rendering;
+using Game.SceneFlow;
 using Game.Simulation;
 using System;
 using System.Reflection;
@@ -71,6 +73,7 @@ namespace FirstPersonCameraContinued
         private quaternion startRotation;
         private quaternion cinematicRotation;
         private float3 startPosition;
+        private float3 entryPosition;
         private Vector3 entryPivot;
         private IGameCameraController? entryController;
         private bool entryOrbitInputEnabled;
@@ -213,6 +216,7 @@ namespace FirstPersonCameraContinued
                 var cam = _cameraUpdateSystem.activeCamera;
                 startRotation = cam.transform.rotation;
                 startPosition = cam.transform.position;
+                entryPosition = startPosition;
                 var controller = _cameraUpdateSystem.activeCameraController;
                 entryController = controller;
                 entryOrbitInputEnabled = controller is Game.OrbitCameraController orbit && orbit.inputEnabled;
@@ -266,7 +270,7 @@ namespace FirstPersonCameraContinued
             }
 
             var pivot = ResolveCityReturnPivot(focus.Value, resumeNativeFollow);
-            startPosition += (float3)(pivot - entryPivot);
+            startPosition = entryPosition + (float3)(pivot - entryPivot);
             return pivot;
         }
 
@@ -285,18 +289,37 @@ namespace FirstPersonCameraContinued
                     return pivot;
                 }
             }
-            else if (entryController is Game.CameraController gameplay)
-            {
-                var method = typeof(Game.CameraController)
-                    .GetMethod("TryGetTerrainHeight", BindingFlags.Instance | BindingFlags.NonPublic);
-                if (method?.CreateDelegate(typeof(TryGetTerrainHeight), gameplay) is TryGetTerrainHeight getTerrainHeight &&
-                    getTerrainHeight(focus, out float terrainHeight))
-                    focus.y = terrainHeight;
-            }
-            return focus;
+            return entryController is Game.CameraController ? ResolveGameplayReturnPivot(focus) : focus;
         }
 
-        private delegate bool TryGetTerrainHeight(Vector3 position, out float terrainHeight);
+        private static Vector3 ResolveGameplayReturnPivot(Vector3 focus)
+        {
+            var world = World.DefaultGameObjectInjectionWorld;
+            var terrain = world?.GetExistingSystemManaged<TerrainSystem>();
+            if (terrain == null) return focus;
+
+            var heightData = terrain.GetHeightData();
+            if (!heightData.isCreated) return focus;
+            var bounds = GameManager.instance.gameMode.IsEditor()
+                ? TerrainUtils.GetEditorCameraBounds(terrain, ref heightData)
+                : TerrainUtils.GetBounds(ref heightData);
+            float3 pivot = math.clamp(focus, bounds.min, bounds.max);
+            var water = world?.GetExistingSystemManaged<WaterSystem>();
+            if (water != null && water.Loaded)
+            {
+                var surfaces = water.GetSurfacesData(out var dependencies);
+                dependencies.Complete();
+                if (surfaces.depths.isCreated)
+                {
+                    var maxHeights = water.GetMexHeightSurfaceData(out dependencies);
+                    dependencies.Complete();
+                    pivot.y = WaterUtils.SampleHeight(ref maxHeights, ref surfaces, ref heightData, pivot);
+                    return math.clamp(pivot, bounds.min, bounds.max);
+                }
+            }
+            pivot.y = TerrainUtils.SampleHeight(ref heightData, pivot);
+            return math.clamp(pivot, bounds.min, bounds.max);
+        }
 
         /// <summary>
         /// Update the camera near clip plane
