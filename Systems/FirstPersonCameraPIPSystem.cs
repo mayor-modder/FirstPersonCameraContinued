@@ -100,7 +100,7 @@ namespace FirstPersonCameraContinued
         {
             if (m_PipCameraObject != null)
             {
-                var positon = CameraController.transform.position;
+                var position = CameraController.transform.position;
                 var rotation = CameraController.GetViewRotation();
 
                 Entity currentEntity = CameraController.GetAttachmentTarget();
@@ -109,10 +109,9 @@ namespace FirstPersonCameraContinued
                     _lastPipEntity = currentEntity;
                     ResetZoomOffset();
                 }
-                if (currentEntity != Entity.Null)
+                if (currentEntity != Entity.Null && CameraController.GetTransformer().GetEntityFollower()
+                    .TryGetPosition(out float3 pos, out _, out quaternion rot, out _))
                 {
-                    CameraController.GetTransformer().GetEntityFollower().TryGetPosition(out float3 pos, out _, out quaternion rot, out _);
-
                     // prevent camera from clipping under terrain
                     TerrainHeightData heightData = m_TerrainSystem.GetHeightData();
                     float terrainY = TerrainUtils.SampleHeight(ref heightData, pos);
@@ -121,7 +120,7 @@ namespace FirstPersonCameraContinued
                         pos.y = terrainY;
                     }
 
-                    positon = pos;
+                    position = pos;
                     rotation = rot;
                 }
                 if (m_PipCorner == PiPCorner.TopRight)
@@ -129,12 +128,12 @@ namespace FirstPersonCameraContinued
                     m_PipDisplay.GetComponent<RectTransform>().anchoredPosition = CalculateTopRightOffset();
                 }
 
-                SetPiPPosition(positon.x, positon.y, positon.z, rotation);
+                SetPiPPosition(position.x, position.y, position.z, rotation);
 
                 UpdateVSyncState();
                 UpdateMarkerPosition();
 
-                if (IsInTunnel(currentEntity) && ShowPIPUndergroundSetting)
+                if (ShowPIPUndergroundSetting && IsInTunnel(currentEntity))
                 {
                     ForceUndergroundViewOn();
                 }
@@ -144,44 +143,36 @@ namespace FirstPersonCameraContinued
         public bool IsInTunnel(Entity entity)
         {
             if (EntityManager.TryGetComponent<CarCurrentLane>(entity, out var carLane) &&
-                EntityManager.TryGetComponent<Owner>(carLane.m_Lane, out var carOwner))
+                EntityManager.TryGetComponent<Owner>(carLane.m_Lane, out var carOwner) &&
+                IsTunnelOwner(carOwner.m_Owner))
             {
-                if (CheckTunnelFlag(carOwner.m_Owner)) {
-                    return true;
-                }
-                else if (EntityManager.TryGetBuffer<Game.Net.ConnectedEdge>(carOwner.m_Owner, true, out var carConnectedEdge) && CheckTunnelFlag(carConnectedEdge[0].m_Edge)) {
-                    return true;
-                }
+                return true;
             }
 
             if (EntityManager.TryGetComponent<TrainCurrentLane>(entity, out var trainLane) &&
-                EntityManager.TryGetComponent<Owner>(trainLane.m_Front.m_Lane, out var trainOwner)) 
-            { 
-                if (CheckTunnelFlag(trainOwner.m_Owner))
-                {
-                    return true;
-                }
-                else if (EntityManager.TryGetBuffer<Game.Net.ConnectedEdge>(trainOwner.m_Owner, true, out var carConnectedEdge) && CheckTunnelFlag(carConnectedEdge[0].m_Edge))
-                {
-                    return true;
-                }
+                EntityManager.TryGetComponent<Owner>(trainLane.m_Front.m_Lane, out var trainOwner) &&
+                IsTunnelOwner(trainOwner.m_Owner))
+            {
+                return true;
             }
 
             if (EntityManager.TryGetComponent<HumanCurrentLane>(entity, out var humanLane) &&
-                EntityManager.TryGetComponent<Owner>(humanLane.m_Lane, out var humanLaneOwner))
+                EntityManager.TryGetComponent<Owner>(humanLane.m_Lane, out var humanLaneOwner) &&
+                IsTunnelOwner(humanLaneOwner.m_Owner))
             {
-                if (CheckTunnelFlag(humanLaneOwner.m_Owner))
-                {
-                    return true;
-                }
-                else if (EntityManager.TryGetBuffer<Game.Net.ConnectedEdge>(humanLaneOwner.m_Owner, true, out var carConnectedEdge) && CheckTunnelFlag(carConnectedEdge[0].m_Edge))
-                {
-                    return true;
-                }
+                return true;
             }
 
             return false;
         }
+
+        private bool IsTunnelOwner(Entity owner)
+        {
+            return CheckTunnelFlag(owner) ||
+                   (EntityManager.TryGetBuffer<Game.Net.ConnectedEdge>(owner, true, out var edges) &&
+                    edges.Length > 0 && CheckTunnelFlag(edges[0].m_Edge));
+        }
+
         private bool CheckTunnelFlag(Entity netOwner)
         {
             return

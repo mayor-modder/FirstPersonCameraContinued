@@ -350,16 +350,17 @@ namespace FirstPersonCameraContinued.Transforms
                 return true;
             }
 
-            if (_entityManager.HasComponent<Game.Vehicles.TrainCurrentLane>(entity))
+            Entity railController = Entity.Null;
+            if ((_entityManager.HasComponent<Game.Vehicles.TrainCurrentLane>(entity) ||
+                 _entityManager.HasComponent<Game.Vehicles.TrainNavigation>(entity)) &&
+                _entityManager.TryGetComponent<Game.Vehicles.Controller>(entity, out var controller))
             {
-                if (_entityManager.TryGetComponent<Game.Vehicles.Controller>(entity, out var controllerComponent))
+                railController = controller.m_Controller;
+                if (_entityManager.HasComponent<Game.Vehicles.CargoTransport>(railController))
                 {
-                    if (_entityManager.HasComponent<Game.Vehicles.CargoTransport>(controllerComponent.m_Controller))
-                    {
-                        vehicleType = VehicleType.CargoTrain;
-                        translatedVehicleType = GetVehicleLocalizedString("CARGO_TRANSPORT_VEHICLE_TITLE");
-                        return true;
-                    }
+                    vehicleType = VehicleType.CargoTrain;
+                    translatedVehicleType = GetVehicleLocalizedString("CARGO_TRANSPORT_VEHICLE_TITLE");
+                    return true;
                 }
             }
 
@@ -370,61 +371,67 @@ namespace FirstPersonCameraContinued.Transforms
                 return true;
             }
 
-            if (_entityManager.HasComponent<Game.Vehicles.PublicTransport>(entity))
+            // Passenger service data may belong to the train controller instead of the selected car.
+            if (!TryGetPublicTransportData(entity, out var transportData) &&
+                (railController == Entity.Null || railController == entity ||
+                 !TryGetPublicTransportData(railController, out transportData)))
             {
-                if (_entityManager.TryGetComponent<Game.Prefabs.PrefabRef>(entity, out var prefabRefComponent))
-                {
-                    if (_entityManager.TryGetComponent<Game.Prefabs.PublicTransportVehicleData>(prefabRefComponent.m_Prefab, out var publicTransportVehicleDataComponent))
-                    {
-                        var transportType = publicTransportVehicleDataComponent.m_TransportType;
+                return isVehicle;
+            }
 
-                        if (transportType == Game.Prefabs.TransportType.Bus)
-                        {
-                            vehicleType = VehicleType.Bus;
-                            translatedVehicleType = GetVehicleLocalizedString("Editor.ASSET_CATEGORY_TITLE[Vehicles/Services/Bus]", true);
-                            return true;
-                        }
-                        if (transportType == Game.Prefabs.TransportType.Tram)
-                        {
-                            vehicleType = VehicleType.Tram;
-                            translatedVehicleType = GetVehicleLocalizedString("Editor.ASSET_CATEGORY_TITLE[Vehicles/Services/Tram]", true);
-                            return true;
-                        }
-                        if (transportType == Game.Prefabs.TransportType.Train)
-                        {
-                            vehicleType = VehicleType.Train;
-                            translatedVehicleType = GetVehicleLocalizedString("Editor.ASSET_CATEGORY_TITLE[Vehicles/Services/Train]", true);
-                            return true;
-                        }
-                        if (transportType == Game.Prefabs.TransportType.Subway)
-                        {
-                            vehicleType = VehicleType.Subway;
-                            translatedVehicleType = GetVehicleLocalizedString("Editor.ASSET_CATEGORY_TITLE[Vehicles/Services/Subway]", true);
-                            return true;
-                        }
-                        if (transportType == Game.Prefabs.TransportType.Ship)
-                        {
-                            vehicleType = VehicleType.Ship;
-                            translatedVehicleType = GetVehicleLocalizedString("Editor.ASSET_CATEGORY_TITLE[Vehicles/Services/Ship]", true);
-                            return true;
-                        }
-                        if (transportType == Game.Prefabs.TransportType.Airplane)
-                        {
-                            vehicleType = VehicleType.Aircraft;
-                            translatedVehicleType = GetVehicleLocalizedString("Editor.ASSET_CATEGORY_TITLE[Vehicles/Services/Aircraft]", true);
-                            return true;
-                        }
-                        if (transportType == Game.Prefabs.TransportType.Ferry)
-                        {
-                            vehicleType = VehicleType.Ferry;
-                            translatedVehicleType = GetVehicleLocalizedString("SubServices.NAME[TransportationFerry]", true);
-                            return true;
-                        }
-                    }
-                }
+            var transportType = transportData.m_TransportType;
+            if (transportType == Game.Prefabs.TransportType.Bus)
+            {
+                vehicleType = VehicleType.Bus;
+                translatedVehicleType = GetVehicleLocalizedString("Editor.ASSET_CATEGORY_TITLE[Vehicles/Services/Bus]", true);
+                return true;
+            }
+            if (transportType == Game.Prefabs.TransportType.Tram)
+            {
+                vehicleType = VehicleType.Tram;
+                translatedVehicleType = GetVehicleLocalizedString("Editor.ASSET_CATEGORY_TITLE[Vehicles/Services/Tram]", true);
+                return true;
+            }
+            if (transportType == Game.Prefabs.TransportType.Train)
+            {
+                vehicleType = VehicleType.Train;
+                translatedVehicleType = GetVehicleLocalizedString("Editor.ASSET_CATEGORY_TITLE[Vehicles/Services/Train]", true);
+                return true;
+            }
+            if (transportType == Game.Prefabs.TransportType.Subway)
+            {
+                vehicleType = VehicleType.Subway;
+                translatedVehicleType = GetVehicleLocalizedString("Editor.ASSET_CATEGORY_TITLE[Vehicles/Services/Subway]", true);
+                return true;
+            }
+            if (transportType == Game.Prefabs.TransportType.Ship)
+            {
+                vehicleType = VehicleType.Ship;
+                translatedVehicleType = GetVehicleLocalizedString("Editor.ASSET_CATEGORY_TITLE[Vehicles/Services/Ship]", true);
+                return true;
+            }
+            if (transportType == Game.Prefabs.TransportType.Airplane)
+            {
+                vehicleType = VehicleType.Aircraft;
+                translatedVehicleType = GetVehicleLocalizedString("Editor.ASSET_CATEGORY_TITLE[Vehicles/Services/Aircraft]", true);
+                return true;
+            }
+            if (transportType == Game.Prefabs.TransportType.Ferry)
+            {
+                vehicleType = VehicleType.Ferry;
+                translatedVehicleType = GetVehicleLocalizedString("SubServices.NAME[TransportationFerry]", true);
+                return true;
             }
 
             return isVehicle;
+        }
+
+        private bool TryGetPublicTransportData(Entity entity, out Game.Prefabs.PublicTransportVehicleData data)
+        {
+            data = default;
+            return _entityManager.HasComponent<Game.Vehicles.PublicTransport>(entity) &&
+                   _entityManager.TryGetComponent<Game.Prefabs.PrefabRef>(entity, out var prefab) &&
+                   _entityManager.TryGetComponent(prefab.m_Prefab, out data);
         }
 
         private static string GetVehicleLocalizedString(string dictionaryValue, bool fullLength = false)
