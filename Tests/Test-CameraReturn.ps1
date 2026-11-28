@@ -254,11 +254,20 @@ public class ReturnBlendHost {
         }
         public class CinemachineRestrictToTerrain {
             public float terrainAtDestination;
+            public bool enableObjectCollisions;
+            public float3 previousPosition;
+            public bool obstructed;
+            public int collisionChecks;
             public float3 ClampToTerrain(float3 eye, bool restrictToMapArea, out float terrainHeight) {
                 terrainHeight = eye.x > 6000f ? terrainAtDestination : 0f;
                 eye.y = math.max(eye.y, terrainHeight);
                 if (restrictToMapArea) eye.x = math.clamp(eye.x, -7000f, 7000f);
                 return eye;
+            }
+            public bool CheckForCollision(float3 eye, float3 previous, quaternion rotation, out float3 corrected) {
+                collisionChecks++;
+                corrected = obstructed ? eye + new float3(0, 5, 0) : eye;
+                return true;
             }
         }
     }
@@ -335,6 +344,25 @@ public class ReturnBlendHost {
         Near(host.startPosition, savedEye);
 
         photo.restriction = new Game.CinemachineRestrictToTerrain();
+        photo.restriction.enableObjectCollisions = true;
+        photo.restriction.obstructed = true;
+        host.SetActive(true);
+        if (host.PrepareExit(focus).HasValue)
+            throw new Exception("Accepted a cinematic eye the game would move away from an object");
+        Near(host.startPosition, savedEye);
+
+        photo.restriction.obstructed = false;
+        host.SetActive(true);
+        Near(host.PrepareExit(focus).Value, new float3(6700, 120, 400));
+
+        photo.restriction.obstructed = true;
+        photo.restriction.enableObjectCollisions = false;
+        int collisionChecks = photo.restriction.collisionChecks;
+        host.SetActive(true);
+        Near(host.PrepareExit(focus).Value, new float3(6700, 120, 400));
+        if (photo.restriction.collisionChecks != collisionChecks)
+            throw new Exception("Ran the cinematic collision check while disabled");
+
         foreach (var pitch in new float[] { 0, -45, 1 }) {
             photo.pivot = savedEye;
             photo.rotation = new float3(pitch, 0, 0);

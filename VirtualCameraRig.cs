@@ -250,6 +250,11 @@ namespace FirstPersonCameraContinued
                 float3 clamped = cinematicTerrainRestriction.ClampToTerrain(eye, true, out float terrainHeight);
                 if (math.any(clamped != eye) || !(eye.y <= terrainHeight + cinematicMaxHeight.Value))
                     return null;
+                if (cinematicTerrainRestriction.enableObjectCollisions &&
+                    cinematicTerrainRestriction.CheckForCollision(
+                        eye, cinematicTerrainRestriction.previousPosition, startRotation, out var adjustedEye) &&
+                    math.any((float3)adjustedEye != eye))
+                    return null;
 
                 startPosition = eye;
                 return (Vector3)startPosition;
