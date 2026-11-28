@@ -3,6 +3,7 @@ using FirstPersonCameraContinued.Enums;
 using FirstPersonCameraContinued.Patches;
 using FirstPersonCameraContinued.Systems;
 using FirstPersonCameraContinued.Transforms;
+using Game;
 using Game.Audio;
 using Game.Citizens;
 using Game.Rendering;
@@ -259,6 +260,13 @@ namespace FirstPersonCameraContinued.MonoBehaviours
             var rotation = camera.rotation;
             var zoom = camera.zoom;
             var followedEntity = orbit.followedEntity;
+            // Photo orbit adds the target's yaw to the stored orbit angle.
+            var orbitRotationField = ReferenceEquals(camera, orbit) && orbit.mode == OrbitCameraController.Mode.PhotoMode &&
+                followedEntity != Entity.Null
+                ? typeof(OrbitCameraController).GetField("m_Rotation",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+                : null;
+            var orbitRotation = orbitRotationField?.GetValue(orbit) as float2?;
             var xOffset = orbit.xOffset;
             var yOffset = orbit.yOffset;
             var inputEnabled = camera.inputEnabled;
@@ -275,7 +283,10 @@ namespace FirstPersonCameraContinued.MonoBehaviours
                 orbit.followedEntity = resumeFollow && world != null && world.IsCreated && world.EntityManager.Exists(followedEntity)
                     ? followedEntity : Entity.Null;
                 camera.pivot = exitPivot ?? pivot;
-                camera.rotation = rotation;
+                if (orbitRotation.HasValue && orbit.mode == OrbitCameraController.Mode.PhotoMode && orbit.followedEntity != Entity.Null)
+                    orbitRotationField?.SetValue(orbit, orbitRotation.Value);
+                else
+                    camera.rotation = rotation;
                 camera.zoom = zoom;
                 orbit.xOffset = xOffset;
                 orbit.yOffset = yOffset;

@@ -22,6 +22,7 @@ function Get-Method([string]$text, [string]$signature) {
 # This checks state handoff, not Unity rendering or Cinemachine blending.
 $template = @'
 using System;
+using System.Reflection;
 using Vector3 = System.Int32;
 using float3 = System.Int32;
 public class HOST_NAME {
@@ -41,7 +42,8 @@ public class HOST_NAME {
         public Manager EntityManager = new Manager();
     }
     class Camera {
-        public int pivot = 100, rotation = 20;
+        public int pivot = 100;
+        public virtual int rotation { get; set; } = 20;
         public float zoom = 400, xOffset = 1, yOffset = 2;
         public bool inputEnabled = true, controllerEnabled;
         Entity entity;
@@ -50,9 +52,20 @@ public class HOST_NAME {
             set { if (entity.Id != value.Id) { entity = value; xOffset = 0; yOffset = 0; } }
         }
     }
+    struct float2 { public int yaw; }
+    class OrbitCameraController : Camera {
+        public enum Mode { Follow, PhotoMode }
+        public Mode mode;
+        public int targetYaw;
+        private float2 m_Rotation;
+        public override int rotation {
+            get { return m_Rotation.yaw + (mode == Mode.PhotoMode && followedEntity.Id != 0 ? targetYaw : 0); }
+            set { m_Rotation.yaw = value; }
+        }
+    }
     class UpdateSystem {
         public Camera gamePlayController = new Camera();
-        public Camera orbitCameraController = new Camera { pivot = -9000, rotation = 70, zoom = 2000 };
+        public OrbitCameraController orbitCameraController = new OrbitCameraController { pivot = -9000, rotation = 70, zoom = 2000 };
         Camera active;
         public UpdateSystem() { activeCameraController = gamePlayController; }
         public Camera activeCameraController {
@@ -111,9 +124,26 @@ public class HOST_NAME {
         GameplayEntryRestoresOriginalController();
         FreeCameraExitUsesLastPosition();
         OrbitEntryRestoresNativeFollow();
+        PhotoOrbitRestoresTargetRelativeYaw();
         DeletedNativeFollowTargetIsCleared();
         ExitTransitionLeavesReturnStateAlone();
         FollowExitUsesRiderLocation();
+    }
+    static void PhotoOrbitRestoresTargetRelativeYaw() {
+        var host = new HOST_NAME();
+        var orbit = host._cameraUpdateSystem.orbitCameraController;
+        host._cameraUpdateSystem.activeCameraController = orbit;
+        orbit.followedEntity = new Entity { Id = 42 };
+        orbit.mode = OrbitCameraController.Mode.PhotoMode;
+        orbit.targetYaw = 90;
+        orbit.rotation = 20;
+        host.CaptureCameraState();
+        orbit.rotation = 150;
+        host._model.Mode = CameraMode.Follow;
+        host._model.FollowEntity = new Entity { Id = 42 };
+        host.exitPivot = 123;
+        host.Restore();
+        Check(orbit.rotation == 110, "Restoring photo orbit used world yaw as a relative yaw");
     }
     static void GameplayEntryRestoresOriginalController() {
         var host = new HOST_NAME();
@@ -237,6 +267,7 @@ Add-Type -TypeDefinition $currentCode -IgnoreWarnings -WarningAction SilentlyCon
 $rigSource = Get-Content -LiteralPath (Join-Path $root 'VirtualCameraRig.cs') -Raw
 $setActive = Get-Method $rigSource 'public void SetActive(bool isActive)'
 $prepareExit = Get-Method $rigSource 'internal Vector3? PrepareExit('
+$cinematicCollision = Get-Method $rigSource 'private bool CinematicCollisionWouldMoveEye('
 $blendHost = @'
 using System;
 using System.Reflection;
@@ -253,6 +284,8 @@ public class ReturnBlendHost {
             public float zoom { get { return pivot.y; } set { pivot.y = value; } }
         }
         public class CinemachineRestrictToTerrain {
+            public Camera output;
+            public float checkedFov, checkedNearClip;
             public float terrainAtDestination;
             public bool enableObjectCollisions;
             public float3 previousPosition;
@@ -266,6 +299,8 @@ public class ReturnBlendHost {
             }
             public bool CheckForCollision(float3 eye, float3 previous, quaternion rotation, out float3 corrected) {
                 collisionChecks++;
+                checkedFov = output.fieldOfView;
+                checkedNearClip = output.nearClipPlane;
                 corrected = obstructed ? eye + new float3(0, 5, 0) : eye;
                 return true;
             }
@@ -288,6 +323,7 @@ public class ReturnBlendHost {
     float startFOV, minFocusDistance, maxFocusDistance;
     PRODUCTION_SET_ACTIVE
     PRODUCTION_PREPARE_EXIT
+    PRODUCTION_COLLISION
     static void Near(float3 actual, float3 expected) {
         if (!(math.distance(actual, expected) < 0.01f))
             throw new Exception("Expected " + expected + " but got " + actual);
@@ -344,12 +380,21 @@ public class ReturnBlendHost {
         Near(host.startPosition, savedEye);
 
         photo.restriction = new Game.CinemachineRestrictToTerrain();
+        photo.restriction.output = system.activeCamera;
         photo.restriction.enableObjectCollisions = true;
         photo.restriction.obstructed = true;
+        system.activeCamera.fieldOfView = 50f;
+        system.activeCamera.nearClipPlane = 0.4f;
         host.SetActive(true);
+        system.activeCamera.fieldOfView = 70f;
+        system.activeCamera.nearClipPlane = 0.03f;
         if (host.PrepareExit(focus).HasValue)
             throw new Exception("Accepted a cinematic eye the game would move away from an object");
         Near(host.startPosition, savedEye);
+        if (photo.restriction.checkedFov != 50f || photo.restriction.checkedNearClip != 0.4f)
+            throw new Exception("Validated the collision with the first-person lens");
+        if (system.activeCamera.fieldOfView != 70f || system.activeCamera.nearClipPlane != 0.03f)
+            throw new Exception("Collision validation changed the first-person lens");
 
         photo.restriction.obstructed = false;
         host.SetActive(true);
@@ -378,7 +423,7 @@ $references = @('Unity.Mathematics.dll','UnityEngine.CoreModule.dll') | ForEach-
 foreach ($reference in $references) { [void][Reflection.Assembly]::LoadFrom($reference) }
 $references += Join-Path $PSHOME 'ref/mscorlib.dll'
 $references += Join-Path $PSHOME 'ref/netstandard.dll'
-Add-Type -ReferencedAssemblies $references -TypeDefinition ($blendHost.Replace('PRODUCTION_SET_ACTIVE', $setActive).Replace('PRODUCTION_PREPARE_EXIT', $prepareExit)) -IgnoreWarnings -WarningAction SilentlyContinue
+Add-Type -ReferencedAssemblies $references -TypeDefinition ($blendHost.Replace('PRODUCTION_SET_ACTIVE', $setActive).Replace('PRODUCTION_PREPARE_EXIT', $prepareExit).Replace('PRODUCTION_COLLISION', $cinematicCollision)) -IgnoreWarnings -WarningAction SilentlyContinue
 [ReturnBlendHost]::Run()
 Write-Output 'Camera return checks passed: rider and free-camera exit, photo framing and fallback, native follow, deleted target, final frame and later sessions.'
 
