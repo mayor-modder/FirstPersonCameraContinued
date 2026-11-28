@@ -77,6 +77,8 @@ namespace FirstPersonCameraContinued
         private Vector3 entryPivot;
         private IGameCameraController? entryController;
         private bool entryOrbitInputEnabled;
+        private float3 gameplayForward;
+        private float gameplayZoom, gameplayMinZoom;
         private bool cinematicReturn;
         private Game.CinemachineRestrictToTerrain? cinematicTerrainRestriction;
         private float? cinematicMaxHeight;
@@ -235,6 +237,13 @@ namespace FirstPersonCameraContinued
                     minFocusDistance = cam.nearClipPlane;
                     maxFocusDistance = cam.farClipPlane;
                 }
+                else if (controller is Game.CameraController gameplay)
+                {
+                    gameplayForward = math.forward((quaternion)Quaternion.Euler(gameplay.rotation));
+                    var zoomRange = gameplay.zoomRange;
+                    gameplayZoom = math.clamp(gameplay.zoom, zoomRange.min, zoomRange.max);
+                    gameplayMinZoom = zoomRange.min;
+                }
                 startFOV = cam.fieldOfView;
                 _virtualCamera.m_Lens.FieldOfView = startFOV;
 
@@ -269,12 +278,18 @@ namespace FirstPersonCameraContinued
                 return (Vector3)startPosition;
             }
 
-            var pivot = ResolveCityReturnPivot(focus.Value, resumeNativeFollow);
+            if (entryController is Game.CameraController && TryResolveGameplayReturnPose(focus.Value, out var gameplayPivot, out var gameplayEye))
+            {
+                startPosition = gameplayEye;
+                return gameplayPivot;
+            }
+
+            var pivot = ResolveOrbitReturnPivot(focus.Value, resumeNativeFollow);
             startPosition = entryPosition + (float3)(pivot - entryPivot);
             return pivot;
         }
 
-        private Vector3 ResolveCityReturnPivot(Vector3 focus, bool resumeNativeFollow)
+        private Vector3 ResolveOrbitReturnPivot(Vector3 focus, bool resumeNativeFollow)
         {
             if (entryOrbitInputEnabled && !resumeNativeFollow && entryController is Game.OrbitCameraController orbit)
             {
@@ -289,36 +304,52 @@ namespace FirstPersonCameraContinued
                     return pivot;
                 }
             }
-            return entryController is Game.CameraController ? ResolveGameplayReturnPivot(focus) : focus;
+            return focus;
         }
 
-        private static Vector3 ResolveGameplayReturnPivot(Vector3 focus)
+        private bool TryResolveGameplayReturnPose(Vector3 focus, out Vector3 pivot, out float3 eye)
         {
+            pivot = focus;
+            eye = default;
             var world = World.DefaultGameObjectInjectionWorld;
             var terrain = world?.GetExistingSystemManaged<TerrainSystem>();
-            if (terrain == null) return focus;
+            if (terrain == null || !(gameplayZoom > 0f)) return false;
 
             var heightData = terrain.GetHeightData();
-            if (!heightData.isCreated) return focus;
+            if (!heightData.isCreated) return false;
             var bounds = GameManager.instance.gameMode.IsEditor()
                 ? TerrainUtils.GetEditorCameraBounds(terrain, ref heightData)
                 : TerrainUtils.GetBounds(ref heightData);
-            float3 pivot = math.clamp(focus, bounds.min, bounds.max);
+            WaterSurfacesData surfaces = default;
+            WaterSurfaceData<half> maxHeights = default;
             var water = world?.GetExistingSystemManaged<WaterSystem>();
             if (water != null && water.Loaded)
             {
-                var surfaces = water.GetSurfacesData(out var dependencies);
+                surfaces = water.GetSurfacesData(out var dependencies);
                 dependencies.Complete();
                 if (surfaces.depths.isCreated)
                 {
-                    var maxHeights = water.GetMexHeightSurfaceData(out dependencies);
+                    maxHeights = water.GetMexHeightSurfaceData(out dependencies);
                     dependencies.Complete();
-                    pivot.y = WaterUtils.SampleHeight(ref maxHeights, ref surfaces, ref heightData, pivot);
-                    return math.clamp(pivot, bounds.min, bounds.max);
                 }
             }
-            pivot.y = TerrainUtils.SampleHeight(ref heightData, pivot);
-            return math.clamp(pivot, bounds.min, bounds.max);
+
+            float SampleSurface(float3 position) => surfaces.depths.isCreated
+                ? WaterUtils.SampleHeight(ref maxHeights, ref surfaces, ref heightData, position)
+                : TerrainUtils.SampleHeight(ref heightData, position);
+
+            float3 surfacePivot = math.clamp(focus, bounds.min, bounds.max);
+            surfacePivot.y = SampleSurface(surfacePivot);
+            pivot = math.clamp(surfacePivot, bounds.min, bounds.max);
+
+            // Vanilla applies clearance at the eye separately from the height at the pivot.
+            float eyeOffset = gameplayMinZoom * 0.5f;
+            eye = (float3)pivot - gameplayForward * gameplayZoom;
+            eye.y += eyeOffset;
+            float minimumHeight = SampleSurface(eye) + eyeOffset + (gameplayZoom - gameplayMinZoom) * 0.1f;
+            float relativeHeight = (eye.y - minimumHeight) / gameplayZoom;
+            eye.y += (math.sqrt(relativeHeight * relativeHeight + 0.2f) - relativeHeight) * (0.5f * gameplayZoom);
+            return true;
         }
 
         /// <summary>

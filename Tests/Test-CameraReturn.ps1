@@ -305,8 +305,8 @@ Add-Type -TypeDefinition $currentCode -IgnoreWarnings -WarningAction SilentlyCon
 $rigSource = Get-Content -LiteralPath (Join-Path $root 'VirtualCameraRig.cs') -Raw
 $setActive = Get-Method $rigSource 'public void SetActive(bool isActive)'
 $prepareExit = Get-Method $rigSource 'internal Vector3? PrepareExit('
-$resolveCityPivot = Get-Method $rigSource 'private Vector3 ResolveCityReturnPivot('
-$resolveGameplayPivot = Get-Method $rigSource 'private static Vector3 ResolveGameplayReturnPivot('
+$resolveCityPivot = Get-Method $rigSource 'private Vector3 ResolveOrbitReturnPivot('
+$resolveGameplayPivot = Get-Method $rigSource 'private bool TryResolveGameplayReturnPose('
 $blendHost = @'
 using System;
 using System.Reflection;
@@ -316,7 +316,10 @@ public class ReturnBlendHost {
     class Pose { public float3 position; public quaternion rotation = quaternion.identity; }
     class Camera { public Pose transform = new Pose(); public float fieldOfView, nearClipPlane = 0.1f, farClipPlane = 1000; public float3 pivot, rotation; }
     class Game {
-        public class CameraController : Camera {}
+        public class CameraController : Camera {
+            public float zoom = 100f;
+            public ZoomRange zoomRange = new ZoomRange {min = 10f, max = 1000f};
+        }
         public class OrbitCameraController : Camera {
             private static readonly float kPivotVerticalOffset = 10f;
             public bool inputEnabled = true;
@@ -357,20 +360,25 @@ public class ReturnBlendHost {
     static class TerrainUtils {
         public static Bounds GetBounds(ref TerrainHeightData data) => new Bounds{min = new float3(-7000), max = new float3(7000)};
         public static Bounds GetEditorCameraBounds(TerrainSystem terrain, ref TerrainHeightData data) => GetBounds(ref data);
-        public static float SampleHeight(ref TerrainHeightData data, float3 position) => 15f;
+        public static float SampleHeight(ref TerrainHeightData data, float3 position) => position.z < 450f ? 75f : 15f;
     }
+    struct ZoomRange { public float min, max; }
     struct Dependencies { public void Complete() {} }
-    struct WaterSurfaces { public TerrainHeightData depths; }
+    struct WaterSurfacesData { public TerrainHeightData depths; }
+    struct WaterSurfaceData<T> { public float height; }
     class WaterSystem {
         public bool Loaded => World.useWater;
-        public WaterSurfaces GetSurfacesData(out Dependencies deps) {
+        public WaterSurfacesData GetSurfacesData(out Dependencies deps) {
             deps = default;
-            return new WaterSurfaces {depths = new TerrainHeightData {isCreated = true}};
+            return new WaterSurfacesData {depths = new TerrainHeightData {isCreated = true}};
         }
-        public float GetMexHeightSurfaceData(out Dependencies deps) { deps = default; return 22f; }
+        public WaterSurfaceData<half> GetMexHeightSurfaceData(out Dependencies deps) {
+            deps = default;
+            return new WaterSurfaceData<half> {height = 22f};
+        }
     }
     static class WaterUtils {
-        public static float SampleHeight(ref float maxHeight, ref WaterSurfaces surfaces, ref TerrainHeightData data, float3 position) => maxHeight;
+        public static float SampleHeight(ref WaterSurfaceData<half> maxHeight, ref WaterSurfacesData surfaces, ref TerrainHeightData data, float3 position) => maxHeight.height;
     }
     static class Quaternion { public static quaternion Euler(float3 euler) => quaternion.EulerZXY(math.radians(euler)); }
     class SystemState { public Camera activeCamera = new Camera(), activeCameraController = new Camera(); }
@@ -385,6 +393,8 @@ public class ReturnBlendHost {
     float3 entryPosition;
     Camera entryController;
     bool entryOrbitInputEnabled;
+    float3 gameplayForward;
+    float gameplayZoom, gameplayMinZoom;
     quaternion startRotation, cinematicRotation;
     bool cinematicReturn;
     Game.CinemachineRestrictToTerrain cinematicTerrainRestriction;
@@ -425,13 +435,14 @@ public class ReturnBlendHost {
 
         var gameplay = new Game.CameraController();
         gameplay.pivot = orbit.pivot;
+        gameplay.rotation = default;
         system.activeCameraController = gameplay;
         host.SetActive(true);
         Near(host.PrepareExit(new float3(6700, -70, 500)).Value, new float3(6700, 15, 500));
-        Near(host.startPosition, new float3(6680, 80, 490));
+        Near(host.startPosition, new float3(6700, 95.61265f, 400));
         World.useWater = true;
         Near(host.PrepareExit(new float3(7500, -70, 500)).Value, new float3(7000, 22, 500));
-        Near(host.startPosition, new float3(6980, 87, 490));
+        Near(host.startPosition, new float3(7000, 54.30899f, 400));
         World.useWater = false;
 
         var photo = new Game.CinematicCameraController();
