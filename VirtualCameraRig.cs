@@ -3,6 +3,7 @@ using FirstPersonCameraContinued.DataModels;
 using Game.Rendering;
 using Game.Simulation;
 using System;
+using System.Reflection;
 using Unity.Entities;
 using Unity.Mathematics;
 using UnityEngine;
@@ -71,6 +72,8 @@ namespace FirstPersonCameraContinued
         private float3 startPosition;
         private Vector3 entryPivot;
         private bool cinematicReturn;
+        private Game.CinemachineRestrictToTerrain? cinematicTerrainRestriction;
+        private float? cinematicMaxHeight;
         private float minFocusDistance, maxFocusDistance;
         private float startFOV;
 
@@ -210,8 +213,13 @@ namespace FirstPersonCameraContinued
                 var controller = _cameraUpdateSystem.activeCameraController;
                 entryPivot = controller.pivot;
                 cinematicReturn = controller is Game.CinematicCameraController;
-                if (cinematicReturn)
+                if (controller is Game.CinematicCameraController cinematic)
                 {
+                    cinematicTerrainRestriction = cinematic.GetComponent<Game.CinemachineRestrictToTerrain>();
+                    // Vanilla applies this serialized limit after clamping to terrain.
+                    cinematicMaxHeight = typeof(Game.CinematicCameraController)
+                        .GetField("m_MaxHeight", BindingFlags.Instance | BindingFlags.NonPublic)
+                        ?.GetValue(cinematic) as float?;
                     startPosition = entryPivot;
                     startRotation = Quaternion.Euler(controller.rotation);
                     minFocusDistance = cam.nearClipPlane;
@@ -236,8 +244,14 @@ namespace FirstPersonCameraContinued
                 if (math.abs(forward.y) < 0.0001f) return null;
                 float distance = (focus.Value.y - entryPivot.y) / forward.y;
                 if (!(distance > minFocusDistance && distance < maxFocusDistance)) return null;
-                startPosition = (float3)focus.Value - forward * distance;
-                startPosition.y = entryPivot.y;
+                float3 eye = (float3)focus.Value - forward * distance;
+                eye.y = entryPivot.y;
+                if (cinematicTerrainRestriction == null || !cinematicMaxHeight.HasValue) return null;
+                float3 clamped = cinematicTerrainRestriction.ClampToTerrain(eye, true, out float terrainHeight);
+                if (math.any(clamped != eye) || !(eye.y <= terrainHeight + cinematicMaxHeight.Value))
+                    return null;
+
+                startPosition = eye;
                 return (Vector3)startPosition;
             }
 

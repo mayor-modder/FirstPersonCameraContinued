@@ -58,7 +58,11 @@ namespace FirstPersonCameraContinued
                 // Check and update entity based on CurrentVehicle component
                 if ( TryGetComponent(target, out CurrentVehicle vehicle) )
                 {
-                    target = vehicle.m_Vehicle;
+                    // The game can publish the walking pose before it removes CurrentVehicle.
+                    bool hasExitPose = (vehicle.m_Flags & CreatureVehicleFlags.Exiting) != 0 &&
+                        HasComponent<HumanCurrentLane>(target) && HasComponent<Game.Objects.Transform>(target);
+                    if (!hasExitPose)
+                        target = vehicle.m_Vehicle;
                 }
                 // Check and update entity based on Resident component and its CurrentBuilding
                 else if ( TryGetComponent(target, out Game.Creatures.Resident residentComponent) &&

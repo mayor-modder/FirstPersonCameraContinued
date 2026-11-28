@@ -239,14 +239,29 @@ $setActive = Get-Method $rigSource 'public void SetActive(bool isActive)'
 $prepareExit = Get-Method $rigSource 'internal Vector3? PrepareExit('
 $blendHost = @'
 using System;
+using System.Reflection;
 using Unity.Mathematics;
 using Vector3 = Unity.Mathematics.float3;
 public class ReturnBlendHost {
     class Pose { public float3 position; public quaternion rotation = quaternion.identity; }
     class Camera { public Pose transform = new Pose(); public float fieldOfView, nearClipPlane = 0.1f, farClipPlane = 1000; public float3 pivot, rotation; }
-    class Game { public class CinematicCameraController : Camera {
-        public float zoom { get { return pivot.y; } set { pivot.y = value; } }
-    } }
+    class Game {
+        public class CinematicCameraController : Camera {
+            private float m_MaxHeight = 5000f;
+            public CinemachineRestrictToTerrain restriction = new CinemachineRestrictToTerrain();
+            public T GetComponent<T>() where T : class => restriction as T;
+            public float zoom { get { return pivot.y; } set { pivot.y = value; } }
+        }
+        public class CinemachineRestrictToTerrain {
+            public float terrainAtDestination;
+            public float3 ClampToTerrain(float3 eye, bool restrictToMapArea, out float terrainHeight) {
+                terrainHeight = eye.x > 6000f ? terrainAtDestination : 0f;
+                eye.y = math.max(eye.y, terrainHeight);
+                if (restrictToMapArea) eye.x = math.clamp(eye.x, -7000f, 7000f);
+                return eye;
+            }
+        }
+    }
     static class Quaternion { public static quaternion Euler(float3 euler) => quaternion.EulerZXY(math.radians(euler)); }
     class SystemState { public Camera activeCamera = new Camera(), activeCameraController = new Camera(); }
     class Model { public bool IsTransitioningIn; public float3 Position; }
@@ -259,6 +274,8 @@ public class ReturnBlendHost {
     float3 startPosition, entryPivot;
     quaternion startRotation;
     bool cinematicReturn;
+    Game.CinemachineRestrictToTerrain cinematicTerrainRestriction;
+    float? cinematicMaxHeight;
     float startFOV, minFocusDistance, maxFocusDistance;
     PRODUCTION_SET_ACTIVE
     PRODUCTION_PREPARE_EXIT
@@ -293,6 +310,31 @@ public class ReturnBlendHost {
         Near(host.startPosition, photo.pivot);
         Near(math.normalize(focus - photo.pivot), math.forward(host.startRotation));
 
+        photo.pivot = savedEye;
+        host.SetActive(true);
+        if (host.PrepareExit(new float3(7100, 20, 500)).HasValue)
+            throw new Exception("Accepted a cinematic eye the game would clamp to the map");
+        Near(host.startPosition, savedEye);
+
+        photo.restriction.terrainAtDestination = 130f;
+        host.SetActive(true);
+        if (host.PrepareExit(focus).HasValue)
+            throw new Exception("Accepted a cinematic eye below the terrain");
+        Near(host.startPosition, savedEye);
+
+        photo.restriction.terrainAtDestination = -5000f;
+        host.SetActive(true);
+        if (host.PrepareExit(focus).HasValue)
+            throw new Exception("Accepted a cinematic eye above the altitude cap");
+        Near(host.startPosition, savedEye);
+
+        photo.restriction = null;
+        host.SetActive(true);
+        if (host.PrepareExit(focus).HasValue)
+            throw new Exception("Accepted a cinematic eye without a terrain restriction");
+        Near(host.startPosition, savedEye);
+
+        photo.restriction = new Game.CinemachineRestrictToTerrain();
         foreach (var pitch in new float[] { 0, -45, 1 }) {
             photo.pivot = savedEye;
             photo.rotation = new float3(pitch, 0, 0);
