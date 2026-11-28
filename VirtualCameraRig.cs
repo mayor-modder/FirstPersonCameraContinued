@@ -69,6 +69,7 @@ namespace FirstPersonCameraContinued
         private readonly CameraUpdateSystem _cameraUpdateSystem;
 
         private quaternion startRotation;
+        private quaternion cinematicRotation;
         private float3 startPosition;
         private Vector3 entryPivot;
         private bool cinematicReturn;
@@ -220,8 +221,7 @@ namespace FirstPersonCameraContinued
                     cinematicMaxHeight = typeof(Game.CinematicCameraController)
                         .GetField("m_MaxHeight", BindingFlags.Instance | BindingFlags.NonPublic)
                         ?.GetValue(cinematic) as float?;
-                    startPosition = entryPivot;
-                    startRotation = Quaternion.Euler(controller.rotation);
+                    cinematicRotation = Quaternion.Euler(controller.rotation);
                     minFocusDistance = cam.nearClipPlane;
                     maxFocusDistance = cam.farClipPlane;
                 }
@@ -240,7 +240,7 @@ namespace FirstPersonCameraContinued
             {
                 // Photo mode's pivot is its eye and its zoom is its altitude. Place the
                 // eye at the saved height with the exit point on its forward ray.
-                float3 forward = math.forward(startRotation);
+                float3 forward = math.forward(cinematicRotation);
                 if (math.abs(forward.y) < 0.0001f) return null;
                 float distance = (focus.Value.y - entryPivot.y) / forward.y;
                 if (!(distance > minFocusDistance && distance < maxFocusDistance)) return null;
@@ -255,6 +255,7 @@ namespace FirstPersonCameraContinued
                     return null;
 
                 startPosition = eye;
+                startRotation = cinematicRotation;
                 return (Vector3)startPosition;
             }
 

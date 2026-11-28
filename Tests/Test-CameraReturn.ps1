@@ -303,7 +303,7 @@ public class ReturnBlendHost {
     Model _model = new Model();
     Pose Parent = new Pose();
     float3 startPosition, entryPivot;
-    quaternion startRotation;
+    quaternion startRotation, cinematicRotation;
     bool cinematicReturn;
     Game.CinemachineRestrictToTerrain cinematicTerrainRestriction;
     float? cinematicMaxHeight;
@@ -332,6 +332,8 @@ public class ReturnBlendHost {
         var savedEye = new float3(15, 120, 40);
         photo.pivot = savedEye;
         photo.rotation = new float3(45, 0, 0);
+        system.activeCamera.transform.position = savedEye;
+        system.activeCamera.transform.rotation = Quaternion.Euler(photo.rotation);
         var savedZoom = photo.zoom;
         host.SetActive(true);
         var handoff = host.PrepareExit(focus).Value;
@@ -367,12 +369,19 @@ public class ReturnBlendHost {
 
         photo.restriction = new Game.CinemachineRestrictToTerrain();
         photo.restriction.enableObjectCollisions = true;
+        var renderedEye = new float3(16, 121, 45);
+        var renderedRotation = Quaternion.Euler(new float3(42, 3, 0));
+        system.activeCamera.transform.position = renderedEye;
+        system.activeCamera.transform.rotation = renderedRotation;
         host.SetActive(true);
         if (host.PrepareExit(focus).HasValue)
             throw new Exception("Reframed the cinematic view with object collisions enabled");
-        Near(host.startPosition, savedEye);
+        Near(host.startPosition, renderedEye);
+        Near(math.forward(host.startRotation), math.forward(renderedRotation));
+        Near(photo.pivot, savedEye);
 
         photo.restriction.enableObjectCollisions = false;
+        system.activeCamera.transform.position = savedEye;
         host.SetActive(true);
         Near(host.PrepareExit(focus).Value, new float3(6700, 120, 400));
 
