@@ -29,10 +29,10 @@ namespace FirstPersonCameraContinued.Systems
         }
 
         private FirstPersonCameraActivatedUISystem _firstPersonCameraActivatedUISystem;
-        private FirstPersonCameraController Controller
+        internal FirstPersonCameraController Controller
         {
             get;
-            set;
+            private set;
         }
 
         private bool IsRaycastingOverridden

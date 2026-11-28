@@ -14,6 +14,11 @@ namespace FirstPersonCameraContinued
     /// </summary>
     public class VirtualCameraRig
     {
+        internal bool IsActiveCamera(CinemachineBrain brain)
+        {
+            return _virtualCamera != null && ReferenceEquals(brain.ActiveVirtualCamera, _virtualCamera);
+        }
+
         private float TRANSITION_DAMPEN = 3.5f;
         private float FOV_END = 70f;
 
@@ -64,6 +69,9 @@ namespace FirstPersonCameraContinued
 
         private quaternion startRotation;
         private float3 startPosition;
+        private Vector3 entryPivot;
+        private bool cinematicReturn;
+        private float minFocusDistance, maxFocusDistance;
         private float startFOV;
 
         public VirtualCameraRig( CameraDataModel model, Transform target ) 
@@ -189,29 +197,52 @@ namespace FirstPersonCameraContinued
         /// Set the rig to active or disabled
         /// </summary>
         /// <param name="isActive"></param>
-        public void SetActive( bool isActive )
-        {            
+        public void SetActive(bool isActive)
+        {
             if ( _model.IsTransitioningIn )
                 _virtualCamera.Priority = 99999;
-            //else if ( _model.IsTransitioningOut )
-            //    _virtualCamera.Priority = 0;
-
             // Update base position of FPS camera
             if ( isActive )
             {
                 var cam = _cameraUpdateSystem.activeCamera;
                 startRotation = cam.transform.rotation;
                 startPosition = cam.transform.position;
+                var controller = _cameraUpdateSystem.activeCameraController;
+                entryPivot = controller.pivot;
+                cinematicReturn = controller is Game.CinematicCameraController;
+                if (cinematicReturn)
+                {
+                    startPosition = entryPivot;
+                    startRotation = Quaternion.Euler(controller.rotation);
+                    minFocusDistance = cam.nearClipPlane;
+                    maxFocusDistance = cam.farClipPlane;
+                }
+                startFOV = cam.fieldOfView;
+                _virtualCamera.m_Lens.FieldOfView = startFOV;
 
-                Parent.position = startPosition;
-                _model.Position = startPosition;
+                Parent.position = cam.transform.position;
+                _model.Position = Parent.position;
             }
-            else
+        }
+
+        internal Vector3? PrepareExit(Vector3? focus)
+        {
+            if (!focus.HasValue) return null;
+            if (cinematicReturn)
             {
-                //_cameraUpdateSystem.orbitCameraController.rotation = Parent.rotation.eulerAngles;
-                //_cameraUpdateSystem.orbitCameraController.zoom = _cameraUpdateSystem.orbitCameraController.m_ZoomRange.x;
-                //_cameraUpdateSystem.orbitCameraController.pivot = Parent.position;
+                // Photo mode's pivot is its eye and its zoom is its altitude. Place the
+                // eye at the saved height with the exit point on its forward ray.
+                float3 forward = math.forward(startRotation);
+                if (math.abs(forward.y) < 0.0001f) return null;
+                float distance = (focus.Value.y - entryPivot.y) / forward.y;
+                if (!(distance > minFocusDistance && distance < maxFocusDistance)) return null;
+                startPosition = (float3)focus.Value - forward * distance;
+                startPosition.y = entryPivot.y;
+                return (Vector3)startPosition;
             }
+
+            startPosition += (float3)(focus.Value - entryPivot);
+            return focus;
         }
 
         /// <summary>

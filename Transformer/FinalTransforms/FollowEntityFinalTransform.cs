@@ -18,17 +18,19 @@ namespace FirstPersonCameraContinued.Transformer.FinalTransforms
     {
         private float3 offset;
         private Entity lastFollow;
+        private int lastAttachmentRevision = -1;
         private WildlifePreset? _activeWildlifePreset;
 
-        internal Action OnFollowEntityChanged;
+        private readonly Action _refreshScope;
 
         private readonly EntityFollower _entityFollower;
         private readonly EntityManager _entityManager;
         private readonly BoneReadback _boneReadback;
 
-        public FollowEntityFinalTransform(EntityFollower entityFollower)
+        public FollowEntityFinalTransform(EntityFollower entityFollower, Action refreshScope)
         {
             _entityFollower = entityFollower;
+            _refreshScope = refreshScope;
             _entityManager = World.DefaultGameObjectInjectionWorld.EntityManager;
             _boneReadback = new BoneReadback();
         }
@@ -43,18 +45,19 @@ namespace FirstPersonCameraContinued.Transformer.FinalTransforms
             if (!_entityFollower.TryGetPosition(out float3 pos, out Bounds3 bounds, out quaternion rot, out bool isTrain))
                 return;
 
-            // When the entity changes (e.g. cim boards a vehicle) redetermine scope before grabbing the new offset
-            if (lastFollow != model.FollowEntity)
+            // Keep the selected citizen, but refresh offsets when boarding or leaving a vehicle.
+            if (lastFollow != model.FollowEntity || lastAttachmentRevision != model.FollowTarget.AttachmentRevision)
             {
                 lastFollow = model.FollowEntity;
-                OnFollowEntityChanged?.Invoke();
+                lastAttachmentRevision = model.FollowTarget.AttachmentRevision;
+                _refreshScope();
                 GrabOffset(model);
-                TryApplyWildlifePreset(model.FollowEntity);
+                TryApplyWildlifePreset(model.AttachmentTarget);
             }
 
             if (_activeWildlifePreset != null)
             {
-                _boneReadback.Update(model.FollowEntity);
+                _boneReadback.Update(model.AttachmentTarget);
             }
 
             var rotation = new quaternion(rot.value.x, rot.value.y, rot.value.z, rot.value.w);

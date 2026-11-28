@@ -1,0 +1,349 @@
+param([switch]$VerifyPreviousWriterFails, [switch]$VerifyPreviousCaptureFails)
+$ErrorActionPreference = 'Stop'
+$root = Split-Path $PSScriptRoot -Parent
+$file = 'MonoBehaviours/FirstPersonCameraController.cs'
+$source = Get-Content -LiteralPath (Join-Path $root $file) -Raw
+
+# Normalize private names so the same behavior checks can run against old code.
+function Normalize-CameraSource([string]$text) {
+    return $text.Replace('CaptureOrbitState(', 'CaptureCameraState(').Replace('restoreOrbitState', 'restoreCameraState')
+}
+$source = Normalize-CameraSource $source
+
+function Get-Method([string]$text, [string]$signature) {
+    $start = $text.IndexOf($signature, [StringComparison]::Ordinal)
+    if ($start -lt 0) { throw "Missing production method: $signature" }
+    $open = $text.IndexOf('{', $start)
+    $depth = 1
+    for ($end = $open + 1; $end -lt $text.Length; $end++) {
+        if ($text[$end] -eq '{') { $depth++ }
+        if ($text[$end] -eq '}') { $depth-- }
+        if ($depth -eq 0) { return $text.Substring($start, $end - $start + 1) }
+    }
+    throw "Unterminated production method: $signature"
+}
+
+# Compile the actual production methods in a small deterministic host. The fake
+# rig finishes its transition during Update, matching the engine callback order.
+# This checks state handoff, not Unity rendering or Cinemachine blending.
+$template = @'
+using System;
+using Vector3 = System.Int32;
+using float3 = System.Int32;
+public class HOST_NAME {
+    class Logger { public void Info(string message) {} }
+    static class Mod { public static Logger log = new Logger(); }
+    struct Entity {
+        public int Id; public static Entity Null => default(Entity);
+        public static bool operator ==(Entity a, Entity b) => a.Id == b.Id;
+        public static bool operator !=(Entity a, Entity b) => a.Id != b.Id;
+        public override bool Equals(object other) => other is Entity && this == (Entity)other;
+        public override int GetHashCode() => Id;
+    }
+    class Manager { public int DeletedId; public bool Exists(Entity entity) => entity.Id != 0 && entity.Id != DeletedId; }
+    class World {
+        public static World DefaultGameObjectInjectionWorld = new World();
+        public bool IsCreated = true;
+        public Manager EntityManager = new Manager();
+    }
+    class Camera {
+        public int pivot = 100, rotation = 20;
+        public float zoom = 400, xOffset = 1, yOffset = 2;
+        public bool inputEnabled = true, controllerEnabled;
+        Entity entity;
+        public Entity followedEntity {
+            get { return controllerEnabled ? entity : Entity.Null; }
+            set { if (entity.Id != value.Id) { entity = value; xOffset = 0; yOffset = 0; } }
+        }
+    }
+    class UpdateSystem {
+        public Camera gamePlayController = new Camera();
+        public Camera orbitCameraController = new Camera { pivot = -9000, rotation = 70, zoom = 2000 };
+        Camera active;
+        public UpdateSystem() { activeCameraController = gamePlayController; }
+        public Camera activeCameraController {
+            get { return active; }
+            set {
+                gamePlayController.controllerEnabled = Object.ReferenceEquals(value, gamePlayController);
+                orbitCameraController.controllerEnabled = Object.ReferenceEquals(value, orbitCameraController);
+                active = value;
+            }
+        }
+    }
+    class Rotation { public int eulerAngles = 888; }
+    class Transform { public int position = 777; public Rotation rotation = new Rotation(); }
+    class Rig {
+        public Transform RigTransform = new Transform();
+        public Action DuringUpdate = () => {};
+        public void Update(bool follow) { DuringUpdate(); }
+    }
+    class Transformer {
+        public int? riderPosition;
+        public Transformer GetEntityFollower() => this;
+        public bool TryGetPosition(out int position, out int bounds, out int rotation, out bool train) {
+            position = riderPosition.GetValueOrDefault(); bounds = rotation = 0; train = false;
+            return riderPosition.HasValue;
+        }
+        public void Apply() {}
+    }
+    static class math { public static bool all(bool value) => value; public static bool isfinite(int value) => true; }
+    enum CameraMode { Manual, Follow }
+    class Model { public CameraMode Mode; public Entity FollowEntity, AttachmentTarget; public bool IsTransitioningOut; }
+    class AudioManager {
+        public static AudioManager instance = new AudioManager();
+        public void UpdateAudioListener(int position, Rotation rotation) {}
+    }
+    bool IsActive = true;
+    Action restoreCameraState;
+    Vector3? exitPivot;
+    UpdateSystem _cameraUpdateSystem = new UpdateSystem();
+    Transformer _transformer = new Transformer();
+    Rig _rig = new Rig();
+    Model _model = new Model();
+    Transform transform = new Transform();
+
+    PRODUCTION_CAPTURE
+    PRODUCTION_UPDATE
+    PRODUCTION_EXIT_PIVOT
+
+    void Restore() {
+        IsActive = false;
+        var restore = restoreCameraState;
+        restoreCameraState = null;
+        restore();
+    }
+    static void Check(bool condition, string message) { if (!condition) throw new Exception(message); }
+    public static void Run() {
+        GameplayEntryRestoresOriginalController();
+        FreeCameraExitUsesLastPosition();
+        OrbitEntryRestoresNativeFollow();
+        DeletedNativeFollowTargetIsCleared();
+        ExitTransitionLeavesReturnStateAlone();
+        FollowExitUsesRiderLocation();
+    }
+    static void GameplayEntryRestoresOriginalController() {
+        var host = new HOST_NAME();
+        var city = host._cameraUpdateSystem.gamePlayController;
+        var orbit = host._cameraUpdateSystem.orbitCameraController;
+        host.CaptureCameraState();
+        // EnterFollow switches to orbit only AFTER the controller captures the return state.
+        host._cameraUpdateSystem.activeCameraController = orbit;
+        orbit.pivot = 5; orbit.rotation = 6; orbit.zoom = 0;
+        orbit.followedEntity = new Entity { Id = 9001 };
+        orbit.inputEnabled = false;
+        host.CaptureCameraState(); // repeated entry must keep the original controller
+        host._rig.DuringUpdate = host.Restore;
+        host.InternalUpdate();
+        Check(Object.ReferenceEquals(host._cameraUpdateSystem.activeCameraController, city),
+            "Returned to the dormant orbit camera instead of the original gameplay camera");
+        Check(city.pivot == 100 && city.rotation == 20 && city.zoom == 400,
+            "Final exit frame overwrote the restored city camera");
+        Check(city.inputEnabled && orbit.inputEnabled, "Camera input state was not restored");
+        Check(!orbit.controllerEnabled && city.controllerEnabled, "Both cameras were left enabled");
+        host._cameraUpdateSystem.activeCameraController = orbit;
+        Check(orbit.followedEntity.Id == 0, "Transient first-person follow survived a gameplay-camera return");
+        host._cameraUpdateSystem.activeCameraController = city;
+
+        host.IsActive = true;
+        city.zoom = 800;
+        host.CaptureCameraState();
+        city.zoom = 0;
+        host.Restore();
+        Check(city.zoom == 800, "A later session reused an old return snapshot");
+    }
+    static void FreeCameraExitUsesLastPosition() {
+        var host = new HOST_NAME();
+        var city = host._cameraUpdateSystem.gamePlayController;
+        city.inputEnabled = false;
+        host.CaptureCameraState();
+        host._transformer.riderPosition = 1234;
+        host.transform.position = 8600;
+        host.exitPivot = host.GetExitPivot();
+        host.transform.position = 8800; // the blend must keep the point captured at Escape
+        city.pivot = 5; city.rotation = 6; city.zoom = 0;
+        city.inputEnabled = true;
+        host._rig.DuringUpdate = host.Restore;
+        host.InternalUpdate();
+        Check(city.pivot == 8600 && city.rotation == 20 && city.zoom == 400,
+            "Free camera exit did not center the final FPCC position with the original angle and zoom");
+        Check(!city.inputEnabled, "Free camera exit changed the original input-enabled state");
+    }
+    static void FollowExitUsesRiderLocation() {
+        foreach (int nativeId in new int[] { 0, 42, 73, 99 }) {
+            var host = new HOST_NAME();
+            var orbit = host._cameraUpdateSystem.orbitCameraController;
+            if (nativeId != 0) host._cameraUpdateSystem.activeCameraController = orbit;
+            var city = host._cameraUpdateSystem.activeCameraController;
+            city.rotation = 22; city.zoom = 450;
+            orbit.followedEntity = new Entity { Id = nativeId };
+            host.CaptureCameraState();
+            host._cameraUpdateSystem.activeCameraController = orbit;
+            host._model.Mode = CameraMode.Follow;
+            host._model.FollowEntity = new Entity { Id = 42 };
+            host._model.AttachmentTarget = new Entity { Id = 73 };
+            host._transformer.riderPosition = 6700;
+            host.exitPivot = host.GetExitPivot();
+            host._rig.DuringUpdate = host.Restore;
+            host.InternalUpdate();
+            Check(city.pivot == 6700 && city.rotation == 22 && city.zoom == 450, "Follow exit did not frame the rider at the end of the ride");
+            Check(orbit.followedEntity.Id == (nativeId == 99 ? 0 : nativeId), "Restored an unrelated native follow or lost the rider");
+        }
+    }
+    static void OrbitEntryRestoresNativeFollow() {
+        var host = new HOST_NAME();
+        var orbit = host._cameraUpdateSystem.orbitCameraController;
+        host._cameraUpdateSystem.activeCameraController = orbit;
+        orbit.pivot = 100; orbit.rotation = 20; orbit.zoom = 400;
+        orbit.followedEntity = new Entity { Id = 42 };
+        orbit.xOffset = 1; orbit.yOffset = 2;
+        host.CaptureCameraState();
+        orbit.pivot = 5; orbit.rotation = 6; orbit.zoom = 0;
+        orbit.followedEntity = new Entity { Id = 9001 };
+        orbit.xOffset = 9; orbit.yOffset = 10; orbit.inputEnabled = false;
+        host.CaptureCameraState(); // repeated entry must not replace the return snapshot
+        host._rig.DuringUpdate = host.Restore;
+        host.InternalUpdate();
+        Check(orbit.pivot == 100 && orbit.rotation == 20 && orbit.zoom == 400,
+            "Final exit frame overwrote the restored city camera");
+        Check(orbit.followedEntity.Id == 42 && orbit.xOffset == 1 && orbit.yOffset == 2 && orbit.inputEnabled,
+            "Original follow, offsets or input state were not restored");
+        Check(Object.ReferenceEquals(host._cameraUpdateSystem.activeCameraController, orbit),
+            "Native follow camera was not restored");
+    }
+    static void DeletedNativeFollowTargetIsCleared() {
+        var host = new HOST_NAME();
+        var orbit = host._cameraUpdateSystem.orbitCameraController;
+        host._cameraUpdateSystem.activeCameraController = orbit;
+        orbit.followedEntity = new Entity { Id = 42 };
+        host.CaptureCameraState();
+        World.DefaultGameObjectInjectionWorld.EntityManager.DeletedId = 42;
+        host.Restore();
+        Check(orbit.followedEntity.Id == 0, "Deleted native follow target was restored");
+        World.DefaultGameObjectInjectionWorld.EntityManager.DeletedId = 0;
+    }
+    static void ExitTransitionLeavesReturnStateAlone() {
+        var host = new HOST_NAME();
+        var city = host._cameraUpdateSystem.gamePlayController;
+        host.IsActive = true;
+        host._model.IsTransitioningOut = true;
+        host._rig.DuringUpdate = () => {};
+        host.InternalUpdate();
+        Check(city.pivot == 100 && city.rotation == 20 && city.zoom == 400,
+            "An exit transition still wrote first-person values into the city camera");
+    }
+}
+'@
+
+$capture = Get-Method $source 'private void CaptureCameraState('
+$template = $template.Replace('PRODUCTION_EXIT_PIVOT', (Get-Method $source 'private Vector3? GetExitPivot('))
+$update = Get-Method $source 'private void InternalUpdate('
+$currentCode = $template.Replace('HOST_NAME', 'CurrentCameraReturnHost').Replace('PRODUCTION_CAPTURE', $capture).Replace('PRODUCTION_UPDATE', $update)
+Add-Type -TypeDefinition $currentCode -IgnoreWarnings -WarningAction SilentlyContinue
+[CurrentCameraReturnHost]::Run()
+$rigSource = Get-Content -LiteralPath (Join-Path $root 'VirtualCameraRig.cs') -Raw
+$setActive = Get-Method $rigSource 'public void SetActive(bool isActive)'
+$prepareExit = Get-Method $rigSource 'internal Vector3? PrepareExit('
+$blendHost = @'
+using System;
+using Unity.Mathematics;
+using Vector3 = Unity.Mathematics.float3;
+public class ReturnBlendHost {
+    class Pose { public float3 position; public quaternion rotation = quaternion.identity; }
+    class Camera { public Pose transform = new Pose(); public float fieldOfView, nearClipPlane = 0.1f, farClipPlane = 1000; public float3 pivot, rotation; }
+    class Game { public class CinematicCameraController : Camera {
+        public float zoom { get { return pivot.y; } set { pivot.y = value; } }
+    } }
+    static class Quaternion { public static quaternion Euler(float3 euler) => quaternion.EulerZXY(math.radians(euler)); }
+    class SystemState { public Camera activeCamera = new Camera(), activeCameraController = new Camera(); }
+    class Model { public bool IsTransitioningIn; public float3 Position; }
+    class Lens { public float FieldOfView; }
+    class VirtualCamera { public Lens m_Lens = new Lens(); public int Priority; }
+    SystemState _cameraUpdateSystem = new SystemState();
+    VirtualCamera _virtualCamera = new VirtualCamera();
+    Model _model = new Model();
+    Pose Parent = new Pose();
+    float3 startPosition, entryPivot;
+    quaternion startRotation;
+    bool cinematicReturn;
+    float startFOV, minFocusDistance, maxFocusDistance;
+    PRODUCTION_SET_ACTIVE
+    PRODUCTION_PREPARE_EXIT
+    static void Near(float3 actual, float3 expected) {
+        if (!(math.distance(actual, expected) < 0.01f))
+            throw new Exception("Expected " + expected + " but got " + actual);
+    }
+    public static void Run() {
+        var host = new ReturnBlendHost();
+        var system = host._cameraUpdateSystem;
+        system.activeCamera.transform.position = new float3(80, 75, 20);
+        system.activeCameraController.pivot = new float3(100, 10, 30);
+        var focus = new float3(6700, 20, 500);
+        host.SetActive(true);
+        Near(host.PrepareExit(focus).Value, focus);
+        Near(host.startPosition, new float3(6680, 85, 490));
+        host.SetActive(true);
+        if (host.PrepareExit(null).HasValue) throw new Exception("Reused the prior exit target");
+        Near(host.startPosition, system.activeCamera.transform.position);
+
+        var photo = new Game.CinematicCameraController();
+        system.activeCameraController = photo;
+        var savedEye = new float3(15, 120, 40);
+        photo.pivot = savedEye;
+        photo.rotation = new float3(45, 0, 0);
+        var savedZoom = photo.zoom;
+        host.SetActive(true);
+        var handoff = host.PrepareExit(focus).Value;
+        photo.pivot = handoff;
+        photo.zoom = savedZoom;
+        Near(photo.pivot, new float3(6700, 120, 400));
+        Near(host.startPosition, photo.pivot);
+        Near(math.normalize(focus - photo.pivot), math.forward(host.startRotation));
+
+        foreach (var pitch in new float[] { 0, -45, 1 }) {
+            photo.pivot = savedEye;
+            photo.rotation = new float3(pitch, 0, 0);
+            host.SetActive(true);
+            if (host.PrepareExit(focus).HasValue) throw new Exception("Expected saved photo pose fallback");
+            Near(host.startPosition, savedEye);
+        }
+    }
+}
+'@
+$managed = [Environment]::GetEnvironmentVariable('CSII_MANAGEDPATH','User')
+$references = @('Unity.Mathematics.dll','UnityEngine.CoreModule.dll') | ForEach-Object { Join-Path $managed $_ }
+foreach ($reference in $references) { [void][Reflection.Assembly]::LoadFrom($reference) }
+$references += Join-Path $PSHOME 'ref/mscorlib.dll'
+$references += Join-Path $PSHOME 'ref/netstandard.dll'
+Add-Type -ReferencedAssemblies $references -TypeDefinition ($blendHost.Replace('PRODUCTION_SET_ACTIVE', $setActive).Replace('PRODUCTION_PREPARE_EXIT', $prepareExit)) -IgnoreWarnings -WarningAction SilentlyContinue
+[ReturnBlendHost]::Run()
+Write-Output 'Camera return checks passed: rider and free-camera exit, photo framing and fallback, native follow, deleted target, final frame and later sessions.'
+
+if ($VerifyPreviousWriterFails) {
+    $previous = (git -C $root show "5d90229:$file") -join "`n"
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot read the local pre-polish camera source.' }
+    $oldUpdate = Get-Method $previous 'private void InternalUpdate('
+    $oldCode = $template.Replace('HOST_NAME', 'PreviousCameraReturnHost').Replace('PRODUCTION_CAPTURE', $capture).Replace('PRODUCTION_UPDATE', $oldUpdate)
+    Add-Type -TypeDefinition $oldCode -IgnoreWarnings -WarningAction SilentlyContinue
+    $failedForExpectedReason = $false
+    try { [PreviousCameraReturnHost]::Run() } catch {
+        $failedForExpectedReason = $_.Exception.ToString().Contains('Final exit frame overwrote the restored city camera')
+        if (-not $failedForExpectedReason) { throw }
+    }
+    if (-not $failedForExpectedReason) { throw 'The old writer unexpectedly passed the regression.' }
+    Write-Output 'Confirmed regression: the previous writer overwrites the restored city camera on the final exit frame.'
+}
+
+if ($VerifyPreviousCaptureFails) {
+    $previous = (git -C $root show "9041217:$file") -join "`n"
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot read the locally installed pre-fix camera source.' }
+    $oldCapture = Get-Method (Normalize-CameraSource $previous) 'private void CaptureCameraState('
+    $oldCode = $template.Replace('HOST_NAME', 'PreviousCameraCaptureHost').Replace('PRODUCTION_CAPTURE', $oldCapture).Replace('PRODUCTION_UPDATE', $update)
+    Add-Type -TypeDefinition $oldCode -IgnoreWarnings -WarningAction SilentlyContinue
+    $failedForExpectedReason = $false
+    try { [PreviousCameraCaptureHost]::Run() } catch {
+        $failedForExpectedReason = $_.Exception.ToString().Contains('Returned to the dormant orbit camera instead of the original gameplay camera')
+        if (-not $failedForExpectedReason) { throw }
+    }
+    if (-not $failedForExpectedReason) { throw 'The old snapshot unexpectedly passed the distinct-controller regression.' }
+    Write-Output 'Confirmed regression: the previous snapshot returns to the dormant orbit controller instead of the original city camera.'
+}

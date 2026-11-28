@@ -16,6 +16,7 @@ namespace FirstPersonCameraContinued
     public class Mod : IMod
     {
         private Harmony? _harmony;
+        private Rendering.TerrainClipFix? _terrainClipFix;
 
         public static Setting? FirstPersonModSettings;
 
@@ -37,12 +38,17 @@ namespace FirstPersonCameraContinued
 
             AssetDatabase.global.LoadSettings(nameof(FirstPersonCameraContinued), FirstPersonModSettings, new Setting(this));
 
+            _terrainClipFix = new Rendering.TerrainClipFix();
+            _terrainClipFix.Start();
+
             updateSystem.UpdateBefore<FirstPersonCameraActivatedUISystem>(SystemUpdatePhase.UIUpdate);
             updateSystem.UpdateAt<FirstPersonCameraPIPSystem>(SystemUpdatePhase.Rendering);
         }
 
         public void OnDispose()
         {
+            _terrainClipFix?.Dispose();
+            _terrainClipFix = null;
             _harmony?.UnpatchAll($"{nameof(FirstPersonCameraContinued)}.{nameof(Mod)}");
         }
     }

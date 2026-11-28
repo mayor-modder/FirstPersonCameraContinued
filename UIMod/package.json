@@ -5,6 +5,7 @@
     "node": ">=18"
   },
   "scripts": {
+    "test": "node --test tests/selection-lifecycle.test.cjs",
     "build": "webpack",
     "dev": "webpack --watch",
     "update": "npx create-csii-ui-mod update",

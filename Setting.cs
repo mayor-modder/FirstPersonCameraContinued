@@ -48,6 +48,9 @@ namespace FirstPersonCameraContinued
         [SettingsUISection(GeneralSettingsTab, CameraSettingsGroup)]
         public int FOV { get; set; }
 
+        [SettingsUISection(GeneralSettingsTab, CameraSettingsGroup)]
+        public bool FixTerrainClipping { get; set; }
+
         [SettingsUISlider(min = .05f, max = 2f, step = .05f, scalarMultiplier = 1, unit = Unit.kFloatTwoFractions)]
         [SettingsUISection(GeneralSettingsTab, CameraSettingsGroup)]
         public float MovementSpeed { get; set; }
@@ -249,6 +252,7 @@ namespace FirstPersonCameraContinued
         public override void SetDefaults()
         {
             FOV = 70;
+            FixTerrainClipping = true;
             MovementSpeed = 0.1f;
             RunSpeed = 0.35f;
             CimHeight = 1.7f;

@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
 	<PropertyGroup>
 		<OutputType>Library</OutputType>
@@ -6,6 +6,8 @@
 		<LangVersion>9</LangVersion>
 		<TargetFramework>net472</TargetFramework>
 		<Configurations>Debug;Release</Configurations>
+		<!-- Test output must never become candidate game assemblies in the parent project. -->
+		<DefaultItemExcludes>$(DefaultItemExcludes);Tests\**</DefaultItemExcludes>
 		
 		<!--The folder where Game.dll is located. Set it only if the game is not installed in the default location, otherwise keep it empty-->
 		<CustomManagedPath></CustomManagedPath>
@@ -19,13 +21,41 @@
 		
 		<!--The file where mod information which is required for publishing mod on PDX mods are stored-->
 		<PublishConfigurationPath>Properties\PublishConfiguration.xml</PublishConfigurationPath>
-		<Version>1.7</Version>
+		<Version>1.7.8-local-fixes</Version>
 		<Title>FirstPersonCameraContinued</Title>
 	</PropertyGroup>
 	
 	<!--Imports must be after PropertyGroup block-->
 	<Import Project="$([System.Environment]::GetEnvironmentVariable('CSII_TOOLPATH', 'EnvironmentVariableTarget.User'))\Mod.props" />
 	<Import Project="$([System.Environment]::GetEnvironmentVariable('CSII_TOOLPATH', 'EnvironmentVariableTarget.User'))\Mod.targets" />
+	<!-- Every build embeds game-derived shader bytecode. The publisher reads the installed mod folder. -->
+	<Target Name="RunModPublisher">
+		<Error Code="FPC001" Text="Publishing is disabled for this local build because it includes the game-derived terrain shader." />
+	</Target>
+	<Target Name="BlockLocalModPublish" BeforeTargets="PublishGetFullPaths;Publish" DependsOnTargets="RunModPublisher" />
+	<!-- Local builds are staged; installation is explicit and requires the game to be closed. -->
+	<Target Name="DeployWIP" AfterTargets="AfterBuild">
+		<Message Text="Local build staged in $(TargetDir); automatic deployment disabled." Importance="high" />
+	</Target>
+	<!-- FPC has no Burst entry points. Omit native platforms while retaining official IL postprocessing.
+	     Burst 1.8.23 cannot scan Harmony 2.3.3's merged metadata; do not modify the runtime dependency. -->
+	<Target Name="ConfigureManagedOnlyPostProcess" AfterTargets="ModPostProcessorConfig" BeforeTargets="RunModPostProcessor">
+		<Exec Command="pwsh -NoProfile -File &quot;$(ProjectDir)Tools\Assert-NoBurst.ps1&quot; -Assembly &quot;$(TargetPath)&quot;" />
+		<PropertyGroup>
+			<ModPostProcessorArgs>"$(ModPostProcessorFullPath)" PostProcess "$(TargetPath)" -u "$(UnityModProjectFullPath)" @(ReferencePath->'-r "%(Identity)"', ' ')</ModPostProcessorArgs>
+		</PropertyGroup>
+	</Target>
+	<Target Name="VerifyManagedOnlyPostProcess" AfterTargets="RunModPostProcessor">
+		<Exec Command="pwsh -NoProfile -File &quot;$(ProjectDir)Tools\Assert-NoBurst.ps1&quot; -Assembly &quot;$(TargetPath)&quot;" />
+	</Target>
+	<Target Name="CheckTerrainBundle" BeforeTargets="PrepareResources">
+		<Error Condition="!Exists('Resources\TerrainRoadClip.bundle')" Text="Generate the local terrain bundle first with Tools\Build-Local.ps1. See docs\terrain-fix.md." />
+		<VerifyFileHash File="Resources\TerrainRoadClip.bundle" Algorithm="SHA256" Hash="986B8C9394AB631F08B40A8E3E21F041649C8AFC92BD87FB1BD83CF661755D4A" />
+	</Target>
+	<ItemGroup>
+		<EmbeddedResource Include="Resources\TerrainRoadClip.bundle" LogicalName="FirstPersonCameraContinued.TerrainRoadClip.bundle" />
+		<Reference Include="UnityEngine.AssetBundleModule"><Private>false</Private></Reference>
+	</ItemGroup>
 	<ItemGroup>
 	  <None Remove="l10n\de-DE.csv" />
 	  <None Remove="l10n\en-US.csv" />
@@ -92,6 +122,7 @@
 			<Private>false</Private>
 		</Reference>
 		<Reference Include="Newtonsoft.Json">
+		  <HintPath>$([System.Environment]::GetEnvironmentVariable('CSII_MANAGEDPATH', 'EnvironmentVariableTarget.User'))\Newtonsoft.Json.dll</HintPath>
 		  <Private>False</Private>
 		</Reference>
 		<Reference Include="Unity.InputSystem">
@@ -153,11 +184,15 @@
 	</ItemGroup>
 
 	<ItemGroup>
-	  <PackageReference Include="Lib.Harmony" Version="2.2.2" />
+	  <PackageReference Include="Lib.Harmony" Version="2.3.3" />
 	</ItemGroup>
+	<ItemGroup>
+	  <Compile Remove="Tests\**\*.cs" />
+	</ItemGroup>
+
 	
 <Target Name="BuildUI" AfterTargets="AfterBuild">
-    <Exec Command="npm run build" WorkingDirectory="$(ProjectDir)/UIMod" />
+    <Exec Command="npm.cmd run build" WorkingDirectory="$(ProjectDir)/UIMod" EnvironmentVariables="FPC_UI_OUTPUT=$(TargetDir)" />
 </Target>
 
 </Project>

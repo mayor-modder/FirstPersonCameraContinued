@@ -405,3 +405,7 @@ FodyWeavers.xsd
 
 # Claude
 CLAUDE.md
+
+# Generated from locally installed game assets; never distribute or commit.
+Resources/TerrainRoadClip.bundle
+UIMod/build/

@@ -126,3 +126,5 @@
 "FirstPersonCameraContinued.RandomFollow.SelectAll","全選"
 "FirstPersonCameraContinued.RandomFollow.DeselectAll","取消全選"
 "FirstPersonCameraContinued.RandomFollow.Start","開始"
+"Options.OPTION:FixTerrainClipping","Fix terrain clipping"
+"Options.OPTION_DESCRIPTION:FixTerrainClipping","Keep the ground and road cutouts visible near retaining walls and tunnels while following a person or vehicle. Changes take effect without restarting."

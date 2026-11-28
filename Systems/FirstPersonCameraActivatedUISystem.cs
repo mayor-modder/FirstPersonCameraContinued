@@ -1,4 +1,4 @@
-﻿using Colossal.Entities;
+using Colossal.Entities;
 using Colossal.Mathematics;
 using Colossal.UI.Binding;
 using FirstPersonCameraContinued.DataModels;
@@ -205,7 +205,7 @@ namespace FirstPersonCameraContinued.Systems
                 {
                     return;
                 }
-                Entity currentEntity = CameraController.GetFollowEntity();
+                Entity currentEntity = CameraController.GetAttachmentTarget();
 
                 if (currentEntity != Entity.Null)
                 {
@@ -934,7 +934,7 @@ namespace FirstPersonCameraContinued.Systems
             foreach (var station in stations)
             {
                 string baseName = GetStreetBaseName(station.streetName);
-                nameCount[baseName] = nameCount.GetValueOrDefault(baseName, 0) + 1;
+                nameCount[baseName] = GetDictionaryValueOrDefault(nameCount, baseName) + 1;
             }
 
             if (isMetroOrTrain)
@@ -1122,14 +1122,15 @@ namespace FirstPersonCameraContinued.Systems
 
         private string GetVanillaStopName(Entity stopEntity)
         {
-            if (nameSystem.TryGetCustomName(stopEntity, out var customName))
+            string customName = GetCustomName(stopEntity);
+            if (!string.IsNullOrEmpty(customName))
             {
                 return customName;
             }
 
             if (BuildingUtils.GetAddress(EntityManager, stopEntity, out var road, out var number) && HasStreetName(road))
             {
-                string roadName = AbbreviateSuffix(nameSystem.GetRenderedLabelName(road));
+                string roadName = AbbreviateSuffix(SafeGetRenderedLabelName(road));
                 if (IsValidRoadName(roadName))
                 {
                     return $"{number} {roadName}";
@@ -1141,6 +1142,7 @@ namespace FirstPersonCameraContinued.Systems
 
         private static bool IsValidRoadName(string name)
         {
+            name = TransitStopNameFormatter.NormalizeDisplayName(name);
             if (string.IsNullOrEmpty(name)) return false;
             if (name.StartsWith("Assets.NAME[")) return false;
             if (name.EndsWith("Bridge")) return false;
@@ -1168,7 +1170,7 @@ namespace FirstPersonCameraContinued.Systems
                 foreach ((string streetName, string crossStreet, float3 position, Entity stopEntity) station in stations)
                 {
                     string baseName = GetStreetBaseName(station.streetName);
-                    nameCount[baseName] = nameCount.GetValueOrDefault(baseName, 0) + 1;
+                    nameCount[baseName] = GetDictionaryValueOrDefault(nameCount, baseName) + 1;
                 }
 
                 StringBuilder sb = new StringBuilder();
@@ -1266,7 +1268,7 @@ namespace FirstPersonCameraContinued.Systems
                     sb.AppendLine($"    streetEdge: {namedCandidateText} minorWalk={minorWalkText}");
 
                     string baseName = GetStreetBaseName(station.streetName);
-                    int baseCount = nameCount.GetValueOrDefault(baseName, 0);
+                    int baseCount = GetDictionaryValueOrDefault(nameCount, baseName);
                     string formatted = (FormatStationName(station.streetName, station.crossStreet, nameCount, stopEntity) ?? "").Replace("\n", "\\n");
                     sb.AppendLine($"    streetName='{station.streetName}' base='{baseName}' baseCount={baseCount} crossStreet='{station.crossStreet}' crossBase='{GetStreetBaseName(station.crossStreet)}' -> FormatStationName='{formatted}'");
 
@@ -1432,26 +1434,59 @@ namespace FirstPersonCameraContinued.Systems
 
         private string FormatStationName(string streetName, string crossStreet, Dictionary<string, int> nameCount, Entity stopEntity)
         {
-            if (nameSystem.TryGetCustomName(stopEntity, out var customName))
+            string customName = GetCustomName(stopEntity);
+            if (!string.IsNullOrEmpty(customName))
             {
                 return customName;
             }
 
             if (EntityManager.TryGetComponent<Owner>(stopEntity, out var owner) && owner.m_Owner != Entity.Null)
             {
-                if (nameSystem.TryGetCustomName(owner.m_Owner, out var ownerCustomName))
+                string ownerCustomName = GetCustomName(owner.m_Owner);
+                if (!string.IsNullOrEmpty(ownerCustomName))
                 {
                     return ownerCustomName;
                 }
             }
 
+            streetName = TransitStopNameFormatter.ChooseStopName(streetName);
             string baseName = GetStreetBaseName(streetName);
-            if (nameCount.GetValueOrDefault(baseName, 0) > 1 && !string.IsNullOrEmpty(crossStreet))
+            if (GetDictionaryValueOrDefault(nameCount, baseName) > 1 && !string.IsNullOrEmpty(crossStreet))
             {
                 string crossBase = GetStreetBaseName(crossStreet);
                 return $"{baseName}/\n{crossBase}";
             }
             return AbbreviateSuffix(streetName);
+        }
+
+        private static int GetDictionaryValueOrDefault(Dictionary<string, int> dictionary, string key)
+        {
+            return dictionary.TryGetValue(key, out int value) ? value : 0;
+        }
+
+        private string GetCustomName(Entity entity)
+        {
+            if (entity == Entity.Null)
+                return "";
+
+            return nameSystem.TryGetCustomName(entity, out var customName)
+                ? TransitStopNameFormatter.NormalizeDisplayName(customName)
+                : "";
+        }
+
+        private string SafeGetRenderedLabelName(Entity entity)
+        {
+            if (entity == Entity.Null)
+                return "";
+
+            try
+            {
+                return TransitStopNameFormatter.NormalizeDisplayName(nameSystem.GetRenderedLabelName(entity));
+            }
+            catch
+            {
+                return "";
+            }
         }
 
         private (string streetName, string crossStreet) GetStopStreetAndCrossStreet(Entity stopEntity)

@@ -89,32 +89,26 @@ const register: ModRegistrar = (moduleRegistry) => {
             start: translate("FirstPersonCameraContinued.RandomFollow.Start"),
         };
 
-        var selectedEntity: Entity;
-        if (selectedInfo && selectedInfo.selectedEntity$) {
-            selectedInfo.selectedEntity$.subscribe(SelectedEntityChanged);
-        }
-        function SelectedEntityChanged(newEntity: Entity) {
-            selectedEntity = newEntity;
-            trigger("fpc", "SelectedEntity", newEntity);
-        }
-
-        //keep track of current selected entity - from plop the growables
-        const selectedEntity$ = selectedInfo.selectedEntity$;
-        let currentEntity: any = null;
-
-        selectedEntity$.subscribe((entity) => {
-            if (!entity.index) {
-                currentEntity = null;
+        useEffect(() => {
+            const binding = selectedInfo?.selectedEntity$;
+            if (!binding) return;
+            let lastSelection: string | null = null;
+            const onSelectionChanged = (entity: Entity) => {
+                if (!entity) return;
+                const identity = `${entity.index}:${entity.version}`;
+                if (identity === lastSelection) return;
+                lastSelection = identity;
                 cleanupInjectedButton();
-                return entity
-            }
-            if (currentEntity != entity.index) {
-                currentEntity = entity.index
+                trigger("fpc", "SelectedEntity", entity);
+                if (entity.index) observeAndAppend();
+            };
+            const subscription = binding.subscribe(onSelectionChanged);
+            onSelectionChanged(binding.value);
+            return () => {
+                subscription.dispose();
                 cleanupInjectedButton();
-            }
-            observeAndAppend();
-            return entity;
-        })
+            };
+        }, []);
 
         useEffect(() => {
             if (showButtonDropdown) {
@@ -251,6 +245,15 @@ const register: ModRegistrar = (moduleRegistry) => {
     const titleSection$ = selectedInfo.titleSection$;
 
     let injectedButtonRoot: HTMLDivElement | null = null;
+    let injectionInterval: ReturnType<typeof setInterval> | null = null;
+    let injectionDeadline: ReturnType<typeof setTimeout> | null = null;
+
+    const stopInjectionPolling = (): void => {
+        if (injectionInterval !== null) clearInterval(injectionInterval);
+        if (injectionDeadline !== null) clearTimeout(injectionDeadline);
+        injectionInterval = null;
+        injectionDeadline = null;
+    };
 
     //fallback if unmount leaves a stuck balloon, remove only the orphaned follow camera tooltip after react has settled
     const clearOrphanedTooltip = (): void => {
@@ -266,7 +269,7 @@ const register: ModRegistrar = (moduleRegistry) => {
     };
 
     //unmount the injected follow button so its vanilla tooltip clears when the info window closes
-    const cleanupInjectedButton = (): void => {
+    const removeInjectedButton = (): void => {
         if (injectedButtonRoot) {
             ReactDOM.unmountComponentAtNode(injectedButtonRoot);
             if (injectedButtonRoot.parentNode) {
@@ -277,17 +280,23 @@ const register: ModRegistrar = (moduleRegistry) => {
         }
     };
 
+    const cleanupInjectedButton = (): void => {
+        stopInjectionPolling();
+        removeInjectedButton();
+    };
+
     //inject the item into the DOM manually, can't figure out how to put the button in the same row in the official UI system
     const observeAndAppend = (): void => {
-        // Clear any existing interval
-        if ((window as any).fpcObserverInterval) {
-            clearInterval((window as any).fpcObserverInterval);
-        }
+        stopInjectionPolling();
 
         //uses polling instead of MutationObserver
-        const checkAndInject = () => {
+        const checkAndInject = (): void => {
             const element: HTMLElement | null = document.querySelector('.actions-section_X1x');
 
+            if (injectedButtonRoot?.parentNode === element) return;
+            // React can replace the entity-keyed panel after the selection callback.
+            // Release the detached React root before attaching to the new panel.
+            removeInjectedButton();
             if (!element) return;
             const shouldInject = !middleSections$.value.some(x =>
                 x?.__Type === "Game.UI.InGame.LevelSection" as any ||
@@ -295,7 +304,7 @@ const register: ModRegistrar = (moduleRegistry) => {
                 x?.__Type === "Game.UI.InGame.ResidentsSection" as any ||
                 x?.__Type === "Game.UI.InGame.UpkeepSection" as any ||
                 x?.__Type === "Game.UI.InGame.VehicleCountSection" as any
-            ) && !JSON.stringify(titleSection$.value?.name).includes("Decal");
+            ) && !(JSON.stringify(titleSection$.value?.name) ?? "").includes("Decal");
 
             if (shouldInject) {
                 let existingDiv: HTMLDivElement | null = element.querySelector('div.fpc-injected-div');
@@ -313,27 +322,17 @@ const register: ModRegistrar = (moduleRegistry) => {
 
                     injectedButtonRoot = div;
 
-                    console.log('New div appended:', div);
-                    // Clear interval after successful injection
-                    clearInterval((window as any).fpcObserverInterval);
-                    delete (window as any).fpcObserverInterval;
                 }
             }
         };
 
-        // Check immediately
         checkAndInject();
 
-        // Set up polling as backup
-        (window as any).fpcObserverInterval = setInterval(checkAndInject, 100);
+        // An immediate success may belong to the outgoing panel. Keep the bounded
+        // retry window open; unchanged panels need only the identity check above.
+        injectionInterval = setInterval(checkAndInject, 100);
 
-        // Clear after reasonable timeout
-        setTimeout(() => {
-            if ((window as any).fpcObserverInterval) {
-                clearInterval((window as any).fpcObserverInterval);
-                delete (window as any).fpcObserverInterval;
-            }
-        }, 5000);
+        injectionDeadline = setTimeout(stopInjectionPolling, 5000);
     };
 
     const FPVInfoWindowButton = () => {

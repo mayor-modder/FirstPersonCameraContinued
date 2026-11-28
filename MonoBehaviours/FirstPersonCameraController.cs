@@ -23,6 +23,14 @@ namespace FirstPersonCameraContinued.MonoBehaviours
     /// </remarks>
     public class FirstPersonCameraController : MonoBehaviour
     {
+        internal bool IsSettledFollowCamera(Cinemachine.CinemachineBrain brain)
+        {
+            return IsActive && _model != null && _model.Mode == CameraMode.Follow &&
+                !_model.IsTransitioningIn && !_model.IsTransitioningOut && !brain.IsBlending &&
+                _cameraUpdateSystem?.activeCamera == brain.OutputCamera &&
+                _rig != null && _rig.IsActiveCamera(brain);
+        }
+
         private bool IsActive
         {
             get;
@@ -42,6 +50,11 @@ namespace FirstPersonCameraContinued.MonoBehaviours
         public Entity GetFollowEntity()
         {
             return _model.FollowEntity;
+        }
+
+        public Entity GetAttachmentTarget()
+        {
+            return _transformer?.GetEntityFollower().ResolveAttachmentTarget() ?? _model.AttachmentTarget;
         }
 
         public quaternion GetViewRotation()
@@ -76,6 +89,8 @@ namespace FirstPersonCameraContinued.MonoBehaviours
 
         private float storedLODScale;
         private float storedAmbienceVolume;
+        private Action? restoreCameraState;
+        private Vector3? exitPivot;
 
         private CameraDataModel _model;
         private CameraInput _input;
@@ -139,6 +154,11 @@ namespace FirstPersonCameraContinued.MonoBehaviours
             _rig.Update( _model.Mode == CameraMode.Follow );
 
             AudioManager.instance?.UpdateAudioListener( transform.position, _rig.RigTransform.rotation );
+
+            // The rig can finish exiting in this call. Leave the restored city view alone.
+            if (!IsActive || _model.IsTransitioningOut)
+                return;
+
             _cameraUpdateSystem.activeCameraController.rotation = _rig.RigTransform.rotation.eulerAngles;
             _cameraUpdateSystem.activeCameraController.pivot = transform.position;
             _cameraUpdateSystem.activeCameraController.zoom = 0f;
@@ -174,7 +194,11 @@ namespace FirstPersonCameraContinued.MonoBehaviours
             else if ( _model.IsTransitioningOut )
                 Debug.Log( "IsTransitioningOut" );
 
-            _rig.SetActive( isEnabled );
+            if (isEnabled)
+                CaptureCameraState();
+
+            exitPivot = isEnabled ? null : _rig.PrepareExit(GetExitPivot());
+            _rig.SetActive(isEnabled);
 
             // Update base position of FPS camera
             if ( isEnabled )
@@ -207,6 +231,60 @@ namespace FirstPersonCameraContinued.MonoBehaviours
                 _cameraUpdateSystem.orbitCameraController.followedEntity = Entity.Null;
         }
 
+        private Vector3? GetExitPivot()
+        {
+            float3 position;
+            if (_model.Mode == CameraMode.Manual)
+                position = transform.position;
+            else if (_model.Mode != CameraMode.Follow ||
+                !_transformer.GetEntityFollower().TryGetPosition(out position, out _, out _, out _))
+                return null;
+
+            if (!math.all(math.isfinite(position))) return null;
+            return (Vector3)position;
+        }
+
+        private void CaptureCameraState()
+        {
+            if (restoreCameraState != null)
+                return;
+
+            // EnterFollow switches to orbit after Toggle. Capture the camera visible now,
+            // not a dormant orbit controller whose position may belong to an old session.
+            var camera = _cameraUpdateSystem.activeCameraController;
+            if (camera == null)
+                return;
+            var orbit = _cameraUpdateSystem.orbitCameraController;
+            var pivot = camera.pivot;
+            var rotation = camera.rotation;
+            var zoom = camera.zoom;
+            var followedEntity = orbit.followedEntity;
+            var xOffset = orbit.xOffset;
+            var yOffset = orbit.yOffset;
+            var inputEnabled = camera.inputEnabled;
+            var orbitInputEnabled = orbit.inputEnabled;
+            Mod.log.Info($"First-person return captured: {camera.GetType().Name}; pivot={pivot}; zoom={zoom}; follow={followedEntity}");
+            restoreCameraState = () =>
+            {
+                if (camera == null || orbit == null) return;
+                _cameraUpdateSystem.activeCameraController = camera;
+                var world = World.DefaultGameObjectInjectionWorld;
+                // An older native follow must not pull the camera away from the ride we just ended.
+                bool resumeFollow = !exitPivot.HasValue || followedEntity == _model.FollowEntity ||
+                    followedEntity == _model.AttachmentTarget;
+                orbit.followedEntity = resumeFollow && world != null && world.IsCreated && world.EntityManager.Exists(followedEntity)
+                    ? followedEntity : Entity.Null;
+                camera.pivot = exitPivot ?? pivot;
+                camera.rotation = rotation;
+                camera.zoom = zoom;
+                orbit.xOffset = xOffset;
+                orbit.yOffset = yOffset;
+                orbit.inputEnabled = orbitInputEnabled;
+                camera.inputEnabled = inputEnabled;
+                Mod.log.Info($"First-person return restored: {camera.GetType().Name}; pivot={camera.pivot}; zoom={camera.zoom}; follow={orbit.followedEntity}");
+            };
+        }
+
         /// <summary>
         /// When the scope changes adjust parameters accordingly
         /// </summary>
@@ -236,7 +314,6 @@ namespace FirstPersonCameraContinued.MonoBehaviours
                 Cursor.lockState = CursorLockMode.None;
                 renderingSystem.levelOfDetail = storedLODScale;
                 AudioManager.instance.ambienceVolume = storedAmbienceVolume;
-                _cameraUpdateSystem.orbitCameraController.inputEnabled = true;
                 _firstPersonCameraSystem.ToggleUI( false );
                 IsActive = false; // Update the IsActive status to off now
                 _firstPersonCameraSystem.EntryInfo.Activated = false;
@@ -245,6 +322,10 @@ namespace FirstPersonCameraContinued.MonoBehaviours
                 GameObject.Destroy(GameObject.Find("toastTextFPC"));
                 _firstPersonCameraActivatedUISystem.SetInactive();
                 _model.Mode = CameraMode.Disabled;
+                OrbitCameraController_UpdateCameraPatch.overrideUpdate = false;
+                var restore = restoreCameraState;
+                restoreCameraState = null;
+                restore?.Invoke();
             }
             else
             {

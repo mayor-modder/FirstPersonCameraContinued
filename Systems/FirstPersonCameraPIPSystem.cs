@@ -103,7 +103,7 @@ namespace FirstPersonCameraContinued
                 var positon = CameraController.transform.position;
                 var rotation = CameraController.GetViewRotation();
 
-                Entity currentEntity = CameraController.GetFollowEntity();
+                Entity currentEntity = CameraController.GetAttachmentTarget();
                 if (currentEntity != _lastPipEntity)
                 {
                     _lastPipEntity = currentEntity;
@@ -214,7 +214,7 @@ namespace FirstPersonCameraContinued
                 ShowPIPMarkerSetting = Mod.FirstPersonModSettings.ShowPIPMarker;
             }
 
-            _lastPipEntity = CameraController != null ? CameraController.GetFollowEntity() : Entity.Null;
+            _lastPipEntity = CameraController != null ? CameraController.GetAttachmentTarget() : Entity.Null;
             ResetZoomOffset();
 
             InitializePiP();
