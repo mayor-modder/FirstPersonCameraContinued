@@ -246,12 +246,12 @@ namespace FirstPersonCameraContinued
                 if (!(distance > minFocusDistance && distance < maxFocusDistance)) return null;
                 float3 eye = (float3)focus.Value - forward * distance;
                 eye.y = entryPivot.y;
-                if (cinematicTerrainRestriction == null || !cinematicMaxHeight.HasValue) return null;
+                // Predicting object collisions would update the game's shared collision smoothing.
+                if (cinematicTerrainRestriction == null || cinematicTerrainRestriction.enableObjectCollisions ||
+                    !cinematicMaxHeight.HasValue)
+                    return null;
                 float3 clamped = cinematicTerrainRestriction.ClampToTerrain(eye, true, out float terrainHeight);
                 if (math.any(clamped != eye) || !(eye.y <= terrainHeight + cinematicMaxHeight.Value))
-                    return null;
-                if (cinematicTerrainRestriction.enableObjectCollisions &&
-                    CinematicCollisionWouldMoveEye(cinematicTerrainRestriction, eye))
                     return null;
 
                 startPosition = eye;
@@ -260,26 +260,6 @@ namespace FirstPersonCameraContinued
 
             startPosition += (float3)(focus.Value - entryPivot);
             return focus;
-        }
-
-        private bool CinematicCollisionWouldMoveEye(Game.CinemachineRestrictToTerrain restriction, float3 eye)
-        {
-            var camera = _cameraUpdateSystem.activeCamera;
-            float fpccFov = camera.fieldOfView;
-            float fpccNearClip = camera.nearClipPlane;
-            try
-            {
-                // The game's collision query reads the output lens to calculate clearance.
-                camera.fieldOfView = startFOV;
-                camera.nearClipPlane = minFocusDistance;
-                return restriction.CheckForCollision(eye, restriction.previousPosition, startRotation, out var adjustedEye) &&
-                       math.any((float3)adjustedEye != eye);
-            }
-            finally
-            {
-                camera.fieldOfView = fpccFov;
-                camera.nearClipPlane = fpccNearClip;
-            }
         }
 
         /// <summary>
