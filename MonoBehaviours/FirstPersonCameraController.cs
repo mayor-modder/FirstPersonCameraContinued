@@ -92,6 +92,7 @@ namespace FirstPersonCameraContinued.MonoBehaviours
         private float storedAmbienceVolume;
         private Action? restoreCameraState;
         private Vector3? exitPivot;
+        private Entity entryNativeFollow;
 
         private CameraDataModel _model;
         private CameraInput _input;
@@ -198,7 +199,7 @@ namespace FirstPersonCameraContinued.MonoBehaviours
             if (isEnabled)
                 CaptureCameraState();
 
-            exitPivot = isEnabled ? null : _rig.PrepareExit(GetExitPivot());
+            exitPivot = isEnabled ? null : _rig.PrepareExit(GetExitPivot(), MatchesCurrentFollow(entryNativeFollow));
             _rig.SetActive(isEnabled);
 
             // Update base position of FPS camera
@@ -260,6 +261,7 @@ namespace FirstPersonCameraContinued.MonoBehaviours
             var rotation = camera.rotation;
             var zoom = camera.zoom;
             var followedEntity = orbit.followedEntity;
+            entryNativeFollow = followedEntity;
             // Photo orbit adds the target's yaw to the stored orbit angle.
             var orbitRotationField = ReferenceEquals(camera, orbit) && orbit.mode == OrbitCameraController.Mode.PhotoMode &&
                 followedEntity != Entity.Null
@@ -278,8 +280,7 @@ namespace FirstPersonCameraContinued.MonoBehaviours
                 _cameraUpdateSystem.activeCameraController = camera;
                 var world = World.DefaultGameObjectInjectionWorld;
                 // An older native follow must not pull the camera away from the ride we just ended.
-                bool resumeFollow = !exitPivot.HasValue || followedEntity == _model.FollowEntity ||
-                    followedEntity == _model.AttachmentTarget;
+                bool resumeFollow = !exitPivot.HasValue || MatchesCurrentFollow(followedEntity);
                 orbit.followedEntity = resumeFollow && world != null && world.IsCreated && world.EntityManager.Exists(followedEntity)
                     ? followedEntity : Entity.Null;
                 camera.pivot = exitPivot ?? pivot;
@@ -294,6 +295,11 @@ namespace FirstPersonCameraContinued.MonoBehaviours
                 camera.inputEnabled = inputEnabled;
                 Mod.log.Info($"First-person return restored: {camera.GetType().Name}; pivot={camera.pivot}; zoom={camera.zoom}; follow={orbit.followedEntity}");
             };
+        }
+
+        private bool MatchesCurrentFollow(Entity entity)
+        {
+            return entity != Entity.Null && (entity == _model.FollowEntity || entity == _model.AttachmentTarget);
         }
 
         /// <summary>

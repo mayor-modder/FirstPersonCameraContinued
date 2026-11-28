@@ -103,6 +103,7 @@ public class HOST_NAME {
     bool IsActive = true;
     Action restoreCameraState;
     Vector3? exitPivot;
+    Entity entryNativeFollow;
     UpdateSystem _cameraUpdateSystem = new UpdateSystem();
     Transformer _transformer = new Transformer();
     Rig _rig = new Rig();
@@ -112,6 +113,7 @@ public class HOST_NAME {
     PRODUCTION_CAPTURE
     PRODUCTION_UPDATE
     PRODUCTION_EXIT_PIVOT
+    PRODUCTION_MATCHES_FOLLOW
 
     void Restore() {
         IsActive = false;
@@ -260,6 +262,7 @@ public class HOST_NAME {
 
 $capture = Get-Method $source 'private void CaptureCameraState('
 $template = $template.Replace('PRODUCTION_EXIT_PIVOT', (Get-Method $source 'private Vector3? GetExitPivot('))
+$template = $template.Replace('PRODUCTION_MATCHES_FOLLOW', (Get-Method $source 'private bool MatchesCurrentFollow('))
 $update = Get-Method $source 'private void InternalUpdate('
 $currentCode = $template.Replace('HOST_NAME', 'CurrentCameraReturnHost').Replace('PRODUCTION_CAPTURE', $capture).Replace('PRODUCTION_UPDATE', $update)
 Add-Type -TypeDefinition $currentCode -IgnoreWarnings -WarningAction SilentlyContinue
@@ -267,6 +270,7 @@ Add-Type -TypeDefinition $currentCode -IgnoreWarnings -WarningAction SilentlyCon
 $rigSource = Get-Content -LiteralPath (Join-Path $root 'VirtualCameraRig.cs') -Raw
 $setActive = Get-Method $rigSource 'public void SetActive(bool isActive)'
 $prepareExit = Get-Method $rigSource 'internal Vector3? PrepareExit('
+$resolveCityPivot = Get-Method $rigSource 'private Vector3 ResolveCityReturnPivot('
 $blendHost = @'
 using System;
 using System.Reflection;
@@ -276,6 +280,18 @@ public class ReturnBlendHost {
     class Pose { public float3 position; public quaternion rotation = quaternion.identity; }
     class Camera { public Pose transform = new Pose(); public float fieldOfView, nearClipPlane = 0.1f, farClipPlane = 1000; public float3 pivot, rotation; }
     class Game {
+        public class CameraController : Camera {
+            private bool TryGetTerrainHeight(float3 position, out float height) {
+                height = 15f;
+                return true;
+            }
+        }
+        public class OrbitCameraController : Camera {
+            private static readonly float kPivotVerticalOffset = 10f;
+            public bool inputEnabled = true;
+            public CinemachineRestrictToTerrain restriction = new CinemachineRestrictToTerrain();
+            public T GetComponent<T>() where T : class => restriction as T;
+        }
         public class CinematicCameraController : Camera {
             private float m_MaxHeight = 5000f;
             public Lens lens = new Lens();
@@ -304,6 +320,8 @@ public class ReturnBlendHost {
     Model _model = new Model();
     Pose Parent = new Pose();
     float3 startPosition, entryPivot;
+    Camera entryController;
+    bool entryOrbitInputEnabled;
     quaternion startRotation, cinematicRotation;
     bool cinematicReturn;
     Game.CinemachineRestrictToTerrain cinematicTerrainRestriction;
@@ -311,6 +329,8 @@ public class ReturnBlendHost {
     float startFOV, minFocusDistance, maxFocusDistance;
     PRODUCTION_SET_ACTIVE
     PRODUCTION_PREPARE_EXIT
+    PRODUCTION_CITY_PIVOT
+    private delegate bool TryGetTerrainHeight(Vector3 position, out float terrainHeight);
     static void Near(float3 actual, float3 expected) {
         if (!(math.distance(actual, expected) < 0.01f))
             throw new Exception("Expected " + expected + " but got " + actual);
@@ -327,6 +347,25 @@ public class ReturnBlendHost {
         host.SetActive(true);
         if (host.PrepareExit(null).HasValue) throw new Exception("Reused the prior exit target");
         Near(host.startPosition, system.activeCamera.transform.position);
+
+        var orbit = new Game.OrbitCameraController();
+        orbit.pivot = new float3(100, 10, 30);
+        system.activeCameraController = orbit;
+        host.SetActive(true);
+        Near(host.PrepareExit(new float3(6700, 200, 500)).Value, new float3(6700, 10, 500));
+        Near(host.startPosition, new float3(6680, 75, 490));
+        host.SetActive(true);
+        Near(host.PrepareExit(new float3(6700, 200, 500), true).Value, new float3(6700, 200, 500));
+        orbit.inputEnabled = false;
+        host.SetActive(true);
+        Near(host.PrepareExit(new float3(6700, 200, 500)).Value, new float3(6700, 200, 500));
+
+        var gameplay = new Game.CameraController();
+        gameplay.pivot = orbit.pivot;
+        system.activeCameraController = gameplay;
+        host.SetActive(true);
+        Near(host.PrepareExit(new float3(6700, -70, 500)).Value, new float3(6700, 15, 500));
+        Near(host.startPosition, new float3(6680, 80, 490));
 
         var photo = new Game.CinematicCameraController();
         system.activeCameraController = photo;
@@ -405,7 +444,7 @@ $references = @('Unity.Mathematics.dll','UnityEngine.CoreModule.dll') | ForEach-
 foreach ($reference in $references) { [void][Reflection.Assembly]::LoadFrom($reference) }
 $references += Join-Path $PSHOME 'ref/mscorlib.dll'
 $references += Join-Path $PSHOME 'ref/netstandard.dll'
-Add-Type -ReferencedAssemblies $references -TypeDefinition ($blendHost.Replace('PRODUCTION_SET_ACTIVE', $setActive).Replace('PRODUCTION_PREPARE_EXIT', $prepareExit)) -IgnoreWarnings -WarningAction SilentlyContinue
+Add-Type -ReferencedAssemblies $references -TypeDefinition ($blendHost.Replace('PRODUCTION_SET_ACTIVE', $setActive).Replace('PRODUCTION_PREPARE_EXIT', $prepareExit).Replace('PRODUCTION_CITY_PIVOT', $resolveCityPivot)) -IgnoreWarnings -WarningAction SilentlyContinue
 [ReturnBlendHost]::Run()
 Write-Output 'Camera return checks passed: rider and free-camera exit, photo framing and fallback, native follow, deleted target, final frame and later sessions.'
 

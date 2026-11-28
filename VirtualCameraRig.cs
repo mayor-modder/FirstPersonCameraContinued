@@ -72,6 +72,8 @@ namespace FirstPersonCameraContinued
         private quaternion cinematicRotation;
         private float3 startPosition;
         private Vector3 entryPivot;
+        private IGameCameraController? entryController;
+        private bool entryOrbitInputEnabled;
         private bool cinematicReturn;
         private Game.CinemachineRestrictToTerrain? cinematicTerrainRestriction;
         private float? cinematicMaxHeight;
@@ -212,6 +214,8 @@ namespace FirstPersonCameraContinued
                 startRotation = cam.transform.rotation;
                 startPosition = cam.transform.position;
                 var controller = _cameraUpdateSystem.activeCameraController;
+                entryController = controller;
+                entryOrbitInputEnabled = controller is Game.OrbitCameraController orbit && orbit.inputEnabled;
                 entryPivot = controller.pivot;
                 cinematicReturn = controller is Game.CinematicCameraController;
                 if (controller is Game.CinematicCameraController cinematic)
@@ -235,7 +239,7 @@ namespace FirstPersonCameraContinued
             }
         }
 
-        internal Vector3? PrepareExit(Vector3? focus)
+        internal Vector3? PrepareExit(Vector3? focus, bool resumeNativeFollow = false)
         {
             if (!focus.HasValue) return null;
             if (cinematicReturn)
@@ -261,9 +265,38 @@ namespace FirstPersonCameraContinued
                 return (Vector3)startPosition;
             }
 
-            startPosition += (float3)(focus.Value - entryPivot);
+            var pivot = ResolveCityReturnPivot(focus.Value, resumeNativeFollow);
+            startPosition += (float3)(pivot - entryPivot);
+            return pivot;
+        }
+
+        private Vector3 ResolveCityReturnPivot(Vector3 focus, bool resumeNativeFollow)
+        {
+            if (entryOrbitInputEnabled && !resumeNativeFollow && entryController is Game.OrbitCameraController orbit)
+            {
+                var restriction = orbit.GetComponent<Game.CinemachineRestrictToTerrain>();
+                var orbitHeightOffset = typeof(Game.OrbitCameraController)
+                    .GetField("kPivotVerticalOffset", BindingFlags.Static | BindingFlags.NonPublic)
+                    ?.GetValue(null) as float?;
+                if (restriction != null && orbitHeightOffset.HasValue)
+                {
+                    var pivot = restriction.ClampToTerrain(focus, true, out float terrainHeight);
+                    pivot.y = terrainHeight + orbitHeightOffset.Value;
+                    return pivot;
+                }
+            }
+            else if (entryController is Game.CameraController gameplay)
+            {
+                var method = typeof(Game.CameraController)
+                    .GetMethod("TryGetTerrainHeight", BindingFlags.Instance | BindingFlags.NonPublic);
+                if (method?.CreateDelegate(typeof(TryGetTerrainHeight), gameplay) is TryGetTerrainHeight getTerrainHeight &&
+                    getTerrainHeight(focus, out float terrainHeight))
+                    focus.y = terrainHeight;
+            }
             return focus;
         }
+
+        private delegate bool TryGetTerrainHeight(Vector3 position, out float terrainHeight);
 
         /// <summary>
         /// Update the camera near clip plane
