@@ -278,6 +278,7 @@ public class ReturnBlendHost {
     class Game {
         public class CinematicCameraController : Camera {
             private float m_MaxHeight = 5000f;
+            public Lens lens = new Lens();
             public CinemachineRestrictToTerrain restriction = new CinemachineRestrictToTerrain();
             public T GetComponent<T>() where T : class => restriction as T;
             public float zoom { get { return pivot.y; } set { pivot.y = value; } }
@@ -296,7 +297,7 @@ public class ReturnBlendHost {
     static class Quaternion { public static quaternion Euler(float3 euler) => quaternion.EulerZXY(math.radians(euler)); }
     class SystemState { public Camera activeCamera = new Camera(), activeCameraController = new Camera(); }
     class Model { public bool IsTransitioningIn; public float3 Position; }
-    class Lens { public float FieldOfView; }
+    class Lens { public float FieldOfView, Dutch; }
     class VirtualCamera { public Lens m_Lens = new Lens(); public int Priority; }
     SystemState _cameraUpdateSystem = new SystemState();
     VirtualCamera _virtualCamera = new VirtualCamera();
@@ -332,8 +333,11 @@ public class ReturnBlendHost {
         var savedEye = new float3(15, 120, 40);
         photo.pivot = savedEye;
         photo.rotation = new float3(45, 0, 0);
+        photo.lens.Dutch = 30f;
+        var anchorRotation = Quaternion.Euler(photo.rotation);
+        var rolledRotation = math.mul(anchorRotation, quaternion.RotateZ(math.radians(30f)));
         system.activeCamera.transform.position = savedEye;
-        system.activeCamera.transform.rotation = Quaternion.Euler(photo.rotation);
+        system.activeCamera.transform.rotation = rolledRotation;
         var savedZoom = photo.zoom;
         host.SetActive(true);
         var handoff = host.PrepareExit(focus).Value;
@@ -342,6 +346,7 @@ public class ReturnBlendHost {
         Near(photo.pivot, new float3(6700, 120, 400));
         Near(host.startPosition, photo.pivot);
         Near(math.normalize(focus - photo.pivot), math.forward(host.startRotation));
+        Near(math.mul(host.startRotation, new float3(0, 1, 0)), math.mul(rolledRotation, new float3(0, 1, 0)));
 
         photo.pivot = savedEye;
         host.SetActive(true);

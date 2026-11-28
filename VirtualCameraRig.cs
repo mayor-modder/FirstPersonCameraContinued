@@ -221,7 +221,9 @@ namespace FirstPersonCameraContinued
                     cinematicMaxHeight = typeof(Game.CinematicCameraController)
                         .GetField("m_MaxHeight", BindingFlags.Instance | BindingFlags.NonPublic)
                         ?.GetValue(cinematic) as float?;
-                    cinematicRotation = Quaternion.Euler(controller.rotation);
+                    // Cinemachine applies lens roll about the camera's local forward axis.
+                    cinematicRotation = math.mul((quaternion)Quaternion.Euler(controller.rotation),
+                        quaternion.RotateZ(math.radians(cinematic.lens.Dutch)));
                     minFocusDistance = cam.nearClipPlane;
                     maxFocusDistance = cam.farClipPlane;
                 }
