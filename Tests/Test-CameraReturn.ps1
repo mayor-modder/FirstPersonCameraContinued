@@ -305,7 +305,7 @@ Add-Type -TypeDefinition $currentCode -IgnoreWarnings -WarningAction SilentlyCon
 $rigSource = Get-Content -LiteralPath (Join-Path $root 'VirtualCameraRig.cs') -Raw
 $setActive = Get-Method $rigSource 'public void SetActive(bool isActive)'
 $prepareExit = Get-Method $rigSource 'internal Vector3? PrepareExit('
-$resolveCityPivot = Get-Method $rigSource 'private Vector3 ResolveOrbitReturnPivot('
+$resolveCityPivot = Get-Method $rigSource 'private bool TryResolveUnfollowedOrbitReturnPose('
 $resolveGameplayPivot = Get-Method $rigSource 'private bool TryResolveGameplayReturnPose('
 $blendHost = @'
 using System;
@@ -323,6 +323,9 @@ public class ReturnBlendHost {
         public class OrbitCameraController : Camera {
             private static readonly float kPivotVerticalOffset = 10f;
             public bool inputEnabled = true;
+            public float zoom = 100f;
+            public float2 m_ZoomRange = new float2(10, 1000);
+            public CinemachineVirtualCamera virtualCamera = new CinemachineVirtualCamera();
             public CinemachineRestrictToTerrain restriction = new CinemachineRestrictToTerrain();
             public T GetComponent<T>() where T : class => restriction as T;
         }
@@ -336,14 +339,20 @@ public class ReturnBlendHost {
         public class CinemachineRestrictToTerrain {
             public float terrainAtDestination;
             public bool enableObjectCollisions;
+            public bool m_RestrictToMapArea = true;
+            public float hillBelowEye;
             public float3 ClampToTerrain(float3 eye, bool restrictToMapArea, out float terrainHeight) {
-                terrainHeight = eye.x > 6000f ? terrainAtDestination : 0f;
+                terrainHeight = eye.x > 6000f ? (eye.z < 450f ? hillBelowEye : terrainAtDestination) : 0f;
                 eye.y = math.max(eye.y, terrainHeight);
                 if (restrictToMapArea) eye.x = math.clamp(eye.x, -7000f, 7000f);
                 return eye;
             }
         }
     }
+    class CinemachineVirtualCamera {
+        public T GetCinemachineComponent<T>() where T : new() => new T();
+    }
+    class CinemachineOrbitalTransposer { public float3 m_FollowOffset = new float3(0, 0, -150); }
     class World {
         public static World DefaultGameObjectInjectionWorld = new World();
         public static bool useWater;
@@ -393,6 +402,7 @@ public class ReturnBlendHost {
     float3 entryPosition;
     Camera entryController;
     bool entryOrbitInputEnabled;
+    float3 unfollowedOrbitEyeOffset;
     float3 gameplayForward;
     float gameplayZoom, gameplayMinZoom;
     quaternion startRotation, cinematicRotation;
@@ -424,9 +434,13 @@ public class ReturnBlendHost {
         var orbit = new Game.OrbitCameraController();
         orbit.pivot = new float3(100, 10, 30);
         system.activeCameraController = orbit;
+        system.activeCamera.transform.position = new float3(100, 10, -120);
         host.SetActive(true);
         Near(host.PrepareExit(new float3(6700, 200, 500)).Value, new float3(6700, 10, 500));
-        Near(host.startPosition, new float3(6680, 75, 490));
+        Near(host.startPosition, new float3(6700, 10, 400));
+        orbit.restriction.hillBelowEye = 25f;
+        Near(host.PrepareExit(new float3(6700, 200, 500)).Value, new float3(6700, 10, 500));
+        Near(host.startPosition, new float3(6700, 25, 400));
         host.SetActive(true);
         Near(host.PrepareExit(new float3(6700, 200, 500), true).Value, new float3(6700, 200, 500));
         orbit.inputEnabled = false;
@@ -471,13 +485,13 @@ public class ReturnBlendHost {
             throw new Exception("Accepted a cinematic eye the game would clamp to the map");
         Near(host.startPosition, savedEye);
 
-        photo.restriction.terrainAtDestination = 130f;
+        photo.restriction.hillBelowEye = 130f;
         host.SetActive(true);
         if (host.PrepareExit(focus).HasValue)
             throw new Exception("Accepted a cinematic eye below the terrain");
         Near(host.startPosition, savedEye);
 
-        photo.restriction.terrainAtDestination = -5000f;
+        photo.restriction.hillBelowEye = -5000f;
         host.SetActive(true);
         if (host.PrepareExit(focus).HasValue)
             throw new Exception("Accepted a cinematic eye above the altitude cap");

@@ -77,6 +77,7 @@ namespace FirstPersonCameraContinued
         private Vector3 entryPivot;
         private IGameCameraController? entryController;
         private bool entryOrbitInputEnabled;
+        private float3 unfollowedOrbitEyeOffset;
         private float3 gameplayForward;
         private float gameplayZoom, gameplayMinZoom;
         private bool cinematicReturn;
@@ -244,6 +245,15 @@ namespace FirstPersonCameraContinued
                     gameplayZoom = math.clamp(gameplay.zoom, zoomRange.min, zoomRange.max);
                     gameplayMinZoom = zoomRange.min;
                 }
+                else if (controller is Game.OrbitCameraController orbitController)
+                {
+                    var vcam = orbitController.virtualCamera as CinemachineVirtualCamera;
+                    var body = vcam?.GetCinemachineComponent<CinemachineOrbitalTransposer>();
+                    float3 offset = body != null ? (float3)body.m_FollowOffset : default;
+                    var zoomRange = orbitController.m_ZoomRange;
+                    offset.z = -math.clamp(orbitController.zoom, zoomRange.x, zoomRange.y);
+                    unfollowedOrbitEyeOffset = math.mul((quaternion)Quaternion.Euler(orbitController.rotation), offset);
+                }
                 startFOV = cam.fieldOfView;
                 _virtualCamera.m_Lens.FieldOfView = startFOV;
 
@@ -284,27 +294,34 @@ namespace FirstPersonCameraContinued
                 return gameplayPivot;
             }
 
-            var pivot = ResolveOrbitReturnPivot(focus.Value, resumeNativeFollow);
-            startPosition = entryPosition + (float3)(pivot - entryPivot);
-            return pivot;
+            if (!resumeNativeFollow && TryResolveUnfollowedOrbitReturnPose(focus.Value, out var orbitPivot, out var orbitEye))
+            {
+                startPosition = orbitEye;
+                return orbitPivot;
+            }
+
+            startPosition = entryPosition + (float3)(focus.Value - entryPivot);
+            return focus;
         }
 
-        private Vector3 ResolveOrbitReturnPivot(Vector3 focus, bool resumeNativeFollow)
+        private bool TryResolveUnfollowedOrbitReturnPose(Vector3 focus, out Vector3 pivot, out float3 eye)
         {
-            if (entryOrbitInputEnabled && !resumeNativeFollow && entryController is Game.OrbitCameraController orbit)
-            {
-                var restriction = orbit.GetComponent<Game.CinemachineRestrictToTerrain>();
-                var orbitHeightOffset = typeof(Game.OrbitCameraController)
-                    .GetField("kPivotVerticalOffset", BindingFlags.Static | BindingFlags.NonPublic)
-                    ?.GetValue(null) as float?;
-                if (restriction != null && orbitHeightOffset.HasValue)
-                {
-                    var pivot = restriction.ClampToTerrain(focus, true, out float terrainHeight);
-                    pivot.y = terrainHeight + orbitHeightOffset.Value;
-                    return pivot;
-                }
-            }
-            return focus;
+            pivot = focus;
+            eye = default;
+            if (!entryOrbitInputEnabled || !(entryController is Game.OrbitCameraController orbit))
+                return false;
+
+            var restriction = orbit.GetComponent<Game.CinemachineRestrictToTerrain>();
+            var orbitHeightOffset = typeof(Game.OrbitCameraController)
+                .GetField("kPivotVerticalOffset", BindingFlags.Static | BindingFlags.NonPublic)
+                ?.GetValue(null) as float?;
+            if (restriction == null || !orbitHeightOffset.HasValue)
+                return false;
+
+            pivot = restriction.ClampToTerrain(focus, true, out float terrainHeight);
+            pivot.y = terrainHeight + orbitHeightOffset.Value;
+            eye = restriction.ClampToTerrain((float3)pivot + unfollowedOrbitEyeOffset, restriction.m_RestrictToMapArea, out _);
+            return true;
         }
 
         private bool TryResolveGameplayReturnPose(Vector3 focus, out Vector3 pivot, out float3 eye)
