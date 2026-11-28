@@ -84,6 +84,7 @@ public class HOST_NAME {
         public Action DuringUpdate = () => {};
         public void Update(bool follow) { DuringUpdate(); }
         public Func<int?, bool, int?> PrepareExit = (focus, resumeFollow) => focus;
+        public Action ReleaseToNativeCamera = () => {};
     }
     class Transformer {
         public int? riderPosition;
@@ -104,7 +105,6 @@ public class HOST_NAME {
     bool IsActive = true;
     Action restoreCameraState;
     Vector3? exitPivot;
-    Vector3? exitFocus;
     Entity entryNativeFollow;
     Entity exitNativeFollow;
     UpdateSystem _cameraUpdateSystem = new UpdateSystem();
@@ -118,7 +118,7 @@ public class HOST_NAME {
     PRODUCTION_EXIT_PIVOT
     PRODUCTION_MATCHES_FOLLOW
     PRODUCTION_PREPARE_CAMERA_EXIT
-    PRODUCTION_REFRESH_EXIT
+    PRODUCTION_EXIT_TO_NATIVE
     PRODUCTION_NATIVE_FOLLOW_EXISTS
 
     void Restore() {
@@ -136,7 +136,7 @@ public class HOST_NAME {
         DeletedNativeFollowTargetIsCleared();
         ExitTransitionLeavesReturnStateAlone();
         FollowExitUsesRiderLocation();
-        FollowExitKeepsThePlannedVehicleOrFallsBackIfDeleted();
+        NativeBlendStartsAfterRestoration();
     }
     static void PhotoOrbitRestoresTargetRelativeYaw() {
         var host = new HOST_NAME();
@@ -223,29 +223,26 @@ public class HOST_NAME {
             Check(orbit.followedEntity.Id == (nativeId == 99 ? 0 : nativeId), "Restored an unrelated native follow or lost the rider");
         }
     }
-    static void FollowExitKeepsThePlannedVehicleOrFallsBackIfDeleted() {
-        foreach (bool deleted in new[] {false, true}) {
-            var host = new HOST_NAME();
-            var orbit = host._cameraUpdateSystem.orbitCameraController;
-            host._cameraUpdateSystem.activeCameraController = orbit;
-            orbit.followedEntity = new Entity { Id = 73 };
-            host.CaptureCameraState();
-            host._model.Mode = CameraMode.Follow;
-            host._model.FollowEntity = new Entity { Id = 42 };
-            host._model.AttachmentTarget = new Entity { Id = 73 };
-            host._transformer.riderPosition = 6700;
-            host._rig.PrepareExit = (focus, resumeFollow) => resumeFollow ? focus : 6690;
-            host.PrepareCameraExit();
-            host._model.AttachmentTarget = new Entity { Id = 42 };
-            host._model.IsTransitioningOut = true;
-            var manager = World.DefaultGameObjectInjectionWorld.EntityManager;
-            manager.DeletedId = deleted ? 73 : 0;
-            host._rig.DuringUpdate = host.Restore;
-            host.InternalUpdate();
-            manager.DeletedId = 0;
-            Check(orbit.followedEntity.Id == (deleted ? 0 : 73), "Native follow diverged from the exit plan");
-            Check(orbit.pivot == (deleted ? 6690 : 6700), "Deleted follow target did not use the surface pivot");
-        }
+    void OnTransitionComplete(bool exiting) {
+        Check(exiting, "Expected an exit");
+        Restore();
+    }
+    static void NativeBlendStartsAfterRestoration() {
+        var host = new HOST_NAME();
+        var orbit = host._cameraUpdateSystem.orbitCameraController;
+        var gameplay = host._cameraUpdateSystem.gamePlayController;
+        host.CaptureCameraState();
+        host._cameraUpdateSystem.activeCameraController = orbit;
+        host._model.Mode = CameraMode.Follow;
+        host._transformer.riderPosition = 6700;
+        bool released = false;
+        host._rig.ReleaseToNativeCamera = () => {
+            Check(Object.ReferenceEquals(host._cameraUpdateSystem.activeCameraController, gameplay) &&
+                gameplay.pivot == 6700 && !host.IsActive, "Released FPCC before restoring the destination controller");
+            released = true;
+        };
+        host.ExitToNativeCamera();
+        Check(released, "Never released FPCC for the native blend");
     }
     static void OrbitEntryRestoresNativeFollow() {
         var host = new HOST_NAME();
@@ -296,7 +293,7 @@ $capture = Get-Method $source 'private void CaptureCameraState('
 $template = $template.Replace('PRODUCTION_EXIT_PIVOT', (Get-Method $source 'private Vector3? GetExitPivot('))
 $template = $template.Replace('PRODUCTION_MATCHES_FOLLOW', (Get-Method $source 'private bool MatchesCurrentFollow('))
 $template = $template.Replace('PRODUCTION_PREPARE_CAMERA_EXIT', (Get-Method $source 'private void PrepareCameraExit('))
-$template = $template.Replace('PRODUCTION_REFRESH_EXIT', (Get-Method $source 'private void RefreshExitIfNativeFollowLost('))
+$template = $template.Replace('PRODUCTION_EXIT_TO_NATIVE', (Get-Method $source 'private void ExitToNativeCamera('))
 $template = $template.Replace('PRODUCTION_NATIVE_FOLLOW_EXISTS', (Get-Method $source 'private static bool NativeFollowExists('))
 $update = Get-Method $source 'private void InternalUpdate('
 $currentCode = $template.Replace('HOST_NAME', 'CurrentCameraReturnHost').Replace('PRODUCTION_CAPTURE', $capture).Replace('PRODUCTION_UPDATE', $update)
@@ -305,33 +302,48 @@ Add-Type -TypeDefinition $currentCode -IgnoreWarnings -WarningAction SilentlyCon
 $rigSource = Get-Content -LiteralPath (Join-Path $root 'VirtualCameraRig.cs') -Raw
 $setActive = Get-Method $rigSource 'public void SetActive(bool isActive)'
 $prepareExit = Get-Method $rigSource 'internal Vector3? PrepareExit('
-$resolveCityPivot = Get-Method $rigSource 'private bool TryResolveUnfollowedOrbitReturnPose('
-$resolveGameplayPivot = Get-Method $rigSource 'private bool TryResolveGameplayReturnPose('
+$resolveCityPivot = Get-Method $rigSource 'private Vector3 ResolveUnfollowedOrbitReturnPivot('
+$resolveGameplayPivot = Get-Method $rigSource 'private static Vector3 ResolveGameplayReturnPivot('
+$releaseToNative = Get-Method $rigSource 'internal void ReleaseToNativeCamera('
+$exitBlendSource = Get-Content -LiteralPath (Join-Path $root 'NativeCameraExitBlend.cs') -Raw
+$requestBlend = (Get-Method $exitBlendSource 'internal void Request(').Replace('ICinemachineCamera?', 'Camera')
+$clearBlend = Get-Method $exitBlendSource 'internal void Clear('
+$takeBlend = (Get-Method $exitBlendSource 'internal bool TryTake(').Replace('ICinemachineCamera', 'Camera')
 $blendHost = @'
 using System;
 using System.Reflection;
 using Unity.Mathematics;
 using Vector3 = Unity.Mathematics.float3;
 public class ReturnBlendHost {
+    class Mod {
+        public class Settings { public float TransitionSpeedFactor = 3f; }
+        public static Settings FirstPersonModSettings = new Settings();
+    }
+    class NativeCameraExitBlend {
+        Camera output, destination;
+        float duration;
+        PRODUCTION_REQUEST_BLEND
+        PRODUCTION_CLEAR_BLEND
+        PRODUCTION_TAKE_BLEND
+    }
+    class CinemachineBrain { public Camera OutputCamera; }
     class Pose { public float3 position; public quaternion rotation = quaternion.identity; }
-    class Camera { public Pose transform = new Pose(); public float fieldOfView, nearClipPlane = 0.1f, farClipPlane = 1000; public float3 pivot, rotation; }
+    class Camera {
+        public Pose transform = new Pose();
+        public float fieldOfView, nearClipPlane = 0.1f, farClipPlane = 1000;
+        public float3 pivot, rotation;
+        public Camera virtualCamera => this;
+    }
     class Game {
-        public class CameraController : Camera {
-            public float zoom = 100f;
-            public ZoomRange zoomRange = new ZoomRange {min = 10f, max = 1000f};
-        }
+        public class CameraController : Camera {}
         public class OrbitCameraController : Camera {
             private static readonly float kPivotVerticalOffset = 10f;
             public bool inputEnabled = true;
-            public float zoom = 100f;
-            public float2 m_ZoomRange = new float2(10, 1000);
-            public CinemachineVirtualCamera virtualCamera = new CinemachineVirtualCamera();
             public CinemachineRestrictToTerrain restriction = new CinemachineRestrictToTerrain();
             public T GetComponent<T>() where T : class => restriction as T;
         }
         public class CinematicCameraController : Camera {
             private float m_MaxHeight = 5000f;
-            public Lens lens = new Lens();
             public CinemachineRestrictToTerrain restriction = new CinemachineRestrictToTerrain();
             public T GetComponent<T>() where T : class => restriction as T;
             public float zoom { get { return pivot.y; } set { pivot.y = value; } }
@@ -339,7 +351,6 @@ public class ReturnBlendHost {
         public class CinemachineRestrictToTerrain {
             public float terrainAtDestination;
             public bool enableObjectCollisions;
-            public bool m_RestrictToMapArea = true;
             public float hillBelowEye;
             public float3 ClampToTerrain(float3 eye, bool restrictToMapArea, out float terrainHeight) {
                 terrainHeight = eye.x > 6000f ? (eye.z < 450f ? hillBelowEye : terrainAtDestination) : 0f;
@@ -349,10 +360,6 @@ public class ReturnBlendHost {
             }
         }
     }
-    class CinemachineVirtualCamera {
-        public T GetCinemachineComponent<T>() where T : new() => new T();
-    }
-    class CinemachineOrbitalTransposer { public float3 m_FollowOffset = new float3(0, 0, -150); }
     class World {
         public static World DefaultGameObjectInjectionWorld = new World();
         public static bool useWater;
@@ -371,7 +378,6 @@ public class ReturnBlendHost {
         public static Bounds GetEditorCameraBounds(TerrainSystem terrain, ref TerrainHeightData data) => GetBounds(ref data);
         public static float SampleHeight(ref TerrainHeightData data, float3 position) => position.z < 450f ? 75f : 15f;
     }
-    struct ZoomRange { public float min, max; }
     struct Dependencies { public void Complete() {} }
     struct WaterSurfacesData { public TerrainHeightData depths; }
     struct WaterSurfaceData<T> { public float height; }
@@ -392,20 +398,16 @@ public class ReturnBlendHost {
     static class Quaternion { public static quaternion Euler(float3 euler) => quaternion.EulerZXY(math.radians(euler)); }
     class SystemState { public Camera activeCamera = new Camera(), activeCameraController = new Camera(); }
     class Model { public bool IsTransitioningIn; public float3 Position; }
-    class Lens { public float FieldOfView, Dutch; }
+    class Lens { public float FieldOfView; }
     class VirtualCamera { public Lens m_Lens = new Lens(); public int Priority; }
     SystemState _cameraUpdateSystem = new SystemState();
     VirtualCamera _virtualCamera = new VirtualCamera();
     Model _model = new Model();
     Pose Parent = new Pose();
-    float3 startPosition, entryPivot;
-    float3 entryPosition;
+    NativeCameraExitBlend _nativeExitBlend = new NativeCameraExitBlend();
+    float3 entryPivot, cinematicForward;
     Camera entryController;
     bool entryOrbitInputEnabled;
-    float3 unfollowedOrbitEyeOffset;
-    float3 gameplayForward;
-    float gameplayZoom, gameplayMinZoom;
-    quaternion startRotation, cinematicRotation;
     bool cinematicReturn;
     Game.CinemachineRestrictToTerrain cinematicTerrainRestriction;
     float? cinematicMaxHeight;
@@ -414,6 +416,7 @@ public class ReturnBlendHost {
     PRODUCTION_PREPARE_EXIT
     PRODUCTION_CITY_PIVOT
     PRODUCTION_GAMEPLAY_PIVOT
+    PRODUCTION_RELEASE_TO_NATIVE
     static void Near(float3 actual, float3 expected) {
         if (!(math.distance(actual, expected) < 0.01f))
             throw new Exception("Expected " + expected + " but got " + actual);
@@ -426,10 +429,8 @@ public class ReturnBlendHost {
         var focus = new float3(6700, 20, 500);
         host.SetActive(true);
         Near(host.PrepareExit(focus).Value, focus);
-        Near(host.startPosition, new float3(6680, 85, 490));
         host.SetActive(true);
         if (host.PrepareExit(null).HasValue) throw new Exception("Reused the prior exit target");
-        Near(host.startPosition, system.activeCamera.transform.position);
 
         var orbit = new Game.OrbitCameraController();
         orbit.pivot = new float3(100, 10, 30);
@@ -437,10 +438,8 @@ public class ReturnBlendHost {
         system.activeCamera.transform.position = new float3(100, 10, -120);
         host.SetActive(true);
         Near(host.PrepareExit(new float3(6700, 200, 500)).Value, new float3(6700, 10, 500));
-        Near(host.startPosition, new float3(6700, 10, 400));
         orbit.restriction.hillBelowEye = 25f;
         Near(host.PrepareExit(new float3(6700, 200, 500)).Value, new float3(6700, 10, 500));
-        Near(host.startPosition, new float3(6700, 25, 400));
         host.SetActive(true);
         Near(host.PrepareExit(new float3(6700, 200, 500), true).Value, new float3(6700, 200, 500));
         orbit.inputEnabled = false;
@@ -453,10 +452,8 @@ public class ReturnBlendHost {
         system.activeCameraController = gameplay;
         host.SetActive(true);
         Near(host.PrepareExit(new float3(6700, -70, 500)).Value, new float3(6700, 15, 500));
-        Near(host.startPosition, new float3(6700, 95.61265f, 400));
         World.useWater = true;
         Near(host.PrepareExit(new float3(7500, -70, 500)).Value, new float3(7000, 22, 500));
-        Near(host.startPosition, new float3(7000, 54.30899f, 400));
         World.useWater = false;
 
         var photo = new Game.CinematicCameraController();
@@ -464,56 +461,42 @@ public class ReturnBlendHost {
         var savedEye = new float3(15, 120, 40);
         photo.pivot = savedEye;
         photo.rotation = new float3(45, 0, 0);
-        photo.lens.Dutch = 30f;
-        var anchorRotation = Quaternion.Euler(photo.rotation);
-        var rolledRotation = math.mul(anchorRotation, quaternion.RotateZ(math.radians(30f)));
         system.activeCamera.transform.position = savedEye;
-        system.activeCamera.transform.rotation = rolledRotation;
         var savedZoom = photo.zoom;
         host.SetActive(true);
         var handoff = host.PrepareExit(focus).Value;
         photo.pivot = handoff;
         photo.zoom = savedZoom;
         Near(photo.pivot, new float3(6700, 120, 400));
-        Near(host.startPosition, photo.pivot);
-        Near(math.normalize(focus - photo.pivot), math.forward(host.startRotation));
-        Near(math.mul(host.startRotation, new float3(0, 1, 0)), math.mul(rolledRotation, new float3(0, 1, 0)));
+        Near(math.normalize(focus - photo.pivot), math.forward(Quaternion.Euler(photo.rotation)));
 
         photo.pivot = savedEye;
         host.SetActive(true);
         if (host.PrepareExit(new float3(7100, 20, 500)).HasValue)
             throw new Exception("Accepted a cinematic eye the game would clamp to the map");
-        Near(host.startPosition, savedEye);
 
         photo.restriction.hillBelowEye = 130f;
         host.SetActive(true);
         if (host.PrepareExit(focus).HasValue)
             throw new Exception("Accepted a cinematic eye below the terrain");
-        Near(host.startPosition, savedEye);
 
         photo.restriction.hillBelowEye = -5000f;
         host.SetActive(true);
         if (host.PrepareExit(focus).HasValue)
             throw new Exception("Accepted a cinematic eye above the altitude cap");
-        Near(host.startPosition, savedEye);
 
         photo.restriction = null;
         host.SetActive(true);
         if (host.PrepareExit(focus).HasValue)
             throw new Exception("Accepted a cinematic eye without a terrain restriction");
-        Near(host.startPosition, savedEye);
 
         photo.restriction = new Game.CinemachineRestrictToTerrain();
         photo.restriction.enableObjectCollisions = true;
         var renderedEye = new float3(16, 121, 45);
-        var renderedRotation = Quaternion.Euler(new float3(42, 3, 0));
         system.activeCamera.transform.position = renderedEye;
-        system.activeCamera.transform.rotation = renderedRotation;
         host.SetActive(true);
         if (host.PrepareExit(focus).HasValue)
             throw new Exception("Reframed the cinematic view with object collisions enabled");
-        Near(host.startPosition, renderedEye);
-        Near(math.forward(host.startRotation), math.forward(renderedRotation));
         Near(photo.pivot, savedEye);
 
         photo.restriction.enableObjectCollisions = false;
@@ -526,8 +509,17 @@ public class ReturnBlendHost {
             photo.rotation = new float3(pitch, 0, 0);
             host.SetActive(true);
             if (host.PrepareExit(focus).HasValue) throw new Exception("Expected saved photo pose fallback");
-            Near(host.startPosition, savedEye);
         }
+        host._virtualCamera.Priority = 99999;
+        host.ReleaseToNativeCamera();
+        var brain = new CinemachineBrain { OutputCamera = system.activeCamera };
+        var otherBrain = new CinemachineBrain { OutputCamera = new Camera() };
+        if (host._virtualCamera.Priority != 0 ||
+            host._nativeExitBlend.TryTake(otherBrain, photo, out _) ||
+            host._nativeExitBlend.TryTake(brain, gameplay, out _) ||
+            !host._nativeExitBlend.TryTake(brain, photo, out float duration) || duration != 0.5f ||
+            host._nativeExitBlend.TryTake(brain, photo, out _))
+            throw new Exception("Exit blend did not release FPCC or match its output and destination exactly once");
     }
 }
 '@
@@ -536,7 +528,11 @@ $references = @('Unity.Mathematics.dll','UnityEngine.CoreModule.dll') | ForEach-
 foreach ($reference in $references) { [void][Reflection.Assembly]::LoadFrom($reference) }
 $references += Join-Path $PSHOME 'ref/mscorlib.dll'
 $references += Join-Path $PSHOME 'ref/netstandard.dll'
-Add-Type -ReferencedAssemblies $references -TypeDefinition ($blendHost.Replace('PRODUCTION_SET_ACTIVE', $setActive).Replace('PRODUCTION_PREPARE_EXIT', $prepareExit).Replace('PRODUCTION_CITY_PIVOT', $resolveCityPivot).Replace('PRODUCTION_GAMEPLAY_PIVOT', $resolveGameplayPivot)) -IgnoreWarnings -WarningAction SilentlyContinue
+$blendCode = $blendHost.Replace('PRODUCTION_SET_ACTIVE', $setActive).Replace('PRODUCTION_PREPARE_EXIT', $prepareExit).
+    Replace('PRODUCTION_CITY_PIVOT', $resolveCityPivot).Replace('PRODUCTION_GAMEPLAY_PIVOT', $resolveGameplayPivot).
+    Replace('PRODUCTION_RELEASE_TO_NATIVE', $releaseToNative).Replace('PRODUCTION_REQUEST_BLEND', $requestBlend).
+    Replace('PRODUCTION_CLEAR_BLEND', $clearBlend).Replace('PRODUCTION_TAKE_BLEND', $takeBlend)
+Add-Type -ReferencedAssemblies $references -TypeDefinition $blendCode -IgnoreWarnings -WarningAction SilentlyContinue
 [ReturnBlendHost]::Run()
 Write-Output 'Camera return checks passed: rider and free-camera exit, photo framing and fallback, native follow, deleted target, final frame and later sessions.'
 

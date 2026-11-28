@@ -92,7 +92,6 @@ namespace FirstPersonCameraContinued.MonoBehaviours
         private float storedAmbienceVolume;
         private Action? restoreCameraState;
         private Vector3? exitPivot;
-        private Vector3? exitFocus;
         private Entity entryNativeFollow;
         private Entity exitNativeFollow;
 
@@ -155,8 +154,6 @@ namespace FirstPersonCameraContinued.MonoBehaviours
         private void InternalUpdate( )
         {
             _transformer.Apply( );
-            if (_model.IsTransitioningOut)
-                RefreshExitIfNativeFollowLost();
             _rig.Update( _model.Mode == CameraMode.Follow );
 
             AudioManager.instance?.UpdateAudioListener( transform.position, _rig.RigTransform.rotation );
@@ -203,13 +200,13 @@ namespace FirstPersonCameraContinued.MonoBehaviours
             if (isEnabled)
             {
                 exitPivot = null;
-                exitFocus = null;
                 exitNativeFollow = Entity.Null;
                 CaptureCameraState();
             }
             else
             {
-                PrepareCameraExit();
+                ExitToNativeCamera();
+                return;
             }
 
             _rig.SetActive(isEnabled);
@@ -229,8 +226,6 @@ namespace FirstPersonCameraContinued.MonoBehaviours
                 OrbitCameraController_UpdateCameraPatch.overrideUpdate = true;
                 _firstPersonCameraSystem.ToggleUI( IsActive );
             }
-            else
-                OrbitCameraController_UpdateCameraPatch.overrideUpdate = false;
         }
 
         /// <summary>
@@ -260,19 +255,18 @@ namespace FirstPersonCameraContinued.MonoBehaviours
 
         private void PrepareCameraExit()
         {
-            exitFocus = GetExitPivot();
+            var exitFocus = GetExitPivot();
             exitNativeFollow = MatchesCurrentFollow(entryNativeFollow) && NativeFollowExists(entryNativeFollow)
                 ? entryNativeFollow : Entity.Null;
             exitPivot = _rig.PrepareExit(exitFocus, exitNativeFollow != Entity.Null);
         }
 
-        private void RefreshExitIfNativeFollowLost()
+        private void ExitToNativeCamera()
         {
-            if (exitNativeFollow == Entity.Null || NativeFollowExists(exitNativeFollow))
-                return;
-
-            exitNativeFollow = Entity.Null;
-            exitPivot = _rig.PrepareExit(exitFocus, false);
+            PrepareCameraExit();
+            OnTransitionComplete(true);
+            // The brain blends to the live native camera after the game updates its controller.
+            _rig.ReleaseToNativeCamera();
         }
 
         private static bool NativeFollowExists(Entity entity)
@@ -313,7 +307,6 @@ namespace FirstPersonCameraContinued.MonoBehaviours
             {
                 if (camera == null || orbit == null) return;
                 _cameraUpdateSystem.activeCameraController = camera;
-                RefreshExitIfNativeFollowLost();
                 var nativeFollow = exitPivot.HasValue ? exitNativeFollow : followedEntity;
                 orbit.followedEntity = NativeFollowExists(nativeFollow) ? nativeFollow : Entity.Null;
                 camera.pivot = exitPivot ?? pivot;
@@ -361,6 +354,7 @@ namespace FirstPersonCameraContinued.MonoBehaviours
             // Restore vanilla settings
             if ( isTransitionOut )
             {
+                _model.IsTransitioningOut = false;
                 Cursor.lockState = CursorLockMode.None;
                 renderingSystem.levelOfDetail = storedLODScale;
                 AudioManager.instance.ambienceVolume = storedAmbienceVolume;

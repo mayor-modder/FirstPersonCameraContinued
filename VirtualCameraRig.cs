@@ -70,16 +70,11 @@ namespace FirstPersonCameraContinued
         private readonly CinemachineVirtualCamera _virtualCamera;
         private readonly CameraUpdateSystem _cameraUpdateSystem;
 
-        private quaternion startRotation;
-        private quaternion cinematicRotation;
-        private float3 startPosition;
-        private float3 entryPosition;
+        private readonly NativeCameraExitBlend _nativeExitBlend;
+        private float3 cinematicForward;
         private Vector3 entryPivot;
         private IGameCameraController? entryController;
         private bool entryOrbitInputEnabled;
-        private float3 unfollowedOrbitEyeOffset;
-        private float3 gameplayForward;
-        private float gameplayZoom, gameplayMinZoom;
         private bool cinematicReturn;
         private Game.CinemachineRestrictToTerrain? cinematicTerrainRestriction;
         private float? cinematicMaxHeight;
@@ -100,7 +95,8 @@ namespace FirstPersonCameraContinued
 
             CameraTransform = new GameObject( "FirstPersonCamera_VCam" ).transform;
             _virtualCamera = CameraTransform.gameObject.AddComponent<CinemachineVirtualCamera>( );
-            _virtualCamera.Follow = target; 
+            _virtualCamera.Follow = target;
+            _nativeExitBlend = CameraTransform.gameObject.AddComponent<NativeCameraExitBlend>();
 
             Configure( );
         }
@@ -142,52 +138,25 @@ namespace FirstPersonCameraContinued
                 TRANSITION_DAMPEN = Mod.FirstPersonModSettings.TransitionSpeedFactor * 3.5f;
             }
 
-            // Check if transitioning, we dampen the position more for smoothness
-            if ( _model.IsTransitioningIn || _model.IsTransitioningOut )
+            if (_model.IsTransitioningIn)
             {
-                // Transition to the target position
-                if ( _model.IsTransitioningIn )
+                Parent.position = Vector3.Lerp( Parent.position, _model.Position, TRANSITION_DAMPEN * Time.deltaTime );
+
+                Parent.rotation = Quaternion.Lerp( Parent.rotation, _model.Rotation, TRANSITION_DAMPEN * Time.deltaTime );
+                RigTransform.localRotation = Quaternion.Lerp( RigTransform.localRotation, _model.ChildRotation, TRANSITION_DAMPEN * Time.deltaTime );
+
+                CameraTransform.transform.position = RigTransform.position;
+                CameraTransform.transform.rotation = RigTransform.rotation;
+
+                // math.lerp doesn't clamp, fast factors with frame hitches overshoot the FOV
+                _virtualCamera.m_Lens.FieldOfView = math.lerp( _virtualCamera.m_Lens.FieldOfView, FOV_END, math.saturate( TRANSITION_DAMPEN * Time.deltaTime ) );
+
+                // We've arrived
+                if ( Vector3.Distance( Parent.position, _model.Position ) <= 0.125f )
                 {
-                    Parent.position = Vector3.Lerp( Parent.position, _model.Position, TRANSITION_DAMPEN * Time.deltaTime );
-
-                    Parent.rotation = Quaternion.Lerp( Parent.rotation, _model.Rotation, TRANSITION_DAMPEN * Time.deltaTime );
-                    RigTransform.localRotation = Quaternion.Lerp( RigTransform.localRotation, _model.ChildRotation, TRANSITION_DAMPEN * Time.deltaTime );
-
-                    CameraTransform.transform.position = RigTransform.position;
-                    CameraTransform.transform.rotation = RigTransform.rotation;
-                    
-                    // math.lerp doesn't clamp, fast factors with frame hitches overshoot the FOV
-                    _virtualCamera.m_Lens.FieldOfView = math.lerp( _virtualCamera.m_Lens.FieldOfView, FOV_END, math.saturate( TRANSITION_DAMPEN * Time.deltaTime ) );
-
-                    // We've arrived
-                    if ( Vector3.Distance( Parent.position, _model.Position ) <= 0.125f )
-                    {
-                        _virtualCamera.m_Lens.FieldOfView = FOV_END;
-                        _model.IsTransitioningIn = false;
-                        OnTransitionComplete?.Invoke( false );
-                    }
-                }
-                // Transition to the orbit camera
-                else if ( _model.IsTransitioningOut )
-                {
-                    Parent.position = Vector3.Lerp( Parent.position, startPosition, TRANSITION_DAMPEN * Time.deltaTime );
-                    
-                    Parent.rotation = Quaternion.Lerp( Parent.rotation, startRotation, TRANSITION_DAMPEN * Time.deltaTime );
-                    RigTransform.localRotation = Quaternion.Lerp( RigTransform.localRotation, Quaternion.identity, TRANSITION_DAMPEN * Time.deltaTime );
-
-                    CameraTransform.transform.position = RigTransform.position;
-                    CameraTransform.transform.rotation = RigTransform.rotation;
-                    
-                    _virtualCamera.m_Lens.FieldOfView = math.lerp( _virtualCamera.m_Lens.FieldOfView, startFOV, math.saturate( TRANSITION_DAMPEN * Time.deltaTime ) );
-
-                    // We've arrived
-                    if ( Vector3.Distance( Parent.position, startPosition ) <= 0.125f )
-                    {
-                        _virtualCamera.m_Lens.FieldOfView = startFOV;
-                        _model.IsTransitioningOut = false;
-                        _virtualCamera.Priority = 0;
-                        OnTransitionComplete?.Invoke( true );
-                    }
+                    _virtualCamera.m_Lens.FieldOfView = FOV_END;
+                    _model.IsTransitioningIn = false;
+                    OnTransitionComplete?.Invoke( false );
                 }
             }
             else
@@ -217,9 +186,7 @@ namespace FirstPersonCameraContinued
             if ( isActive )
             {
                 var cam = _cameraUpdateSystem.activeCamera;
-                startRotation = cam.transform.rotation;
-                startPosition = cam.transform.position;
-                entryPosition = startPosition;
+                _nativeExitBlend.Clear();
                 var controller = _cameraUpdateSystem.activeCameraController;
                 entryController = controller;
                 entryOrbitInputEnabled = controller is Game.OrbitCameraController orbit && orbit.inputEnabled;
@@ -232,27 +199,9 @@ namespace FirstPersonCameraContinued
                     cinematicMaxHeight = typeof(Game.CinematicCameraController)
                         .GetField("m_MaxHeight", BindingFlags.Instance | BindingFlags.NonPublic)
                         ?.GetValue(cinematic) as float?;
-                    // Cinemachine applies lens roll about the camera's local forward axis.
-                    cinematicRotation = math.mul((quaternion)Quaternion.Euler(controller.rotation),
-                        quaternion.RotateZ(math.radians(cinematic.lens.Dutch)));
+                    cinematicForward = math.forward((quaternion)Quaternion.Euler(controller.rotation));
                     minFocusDistance = cam.nearClipPlane;
                     maxFocusDistance = cam.farClipPlane;
-                }
-                else if (controller is Game.CameraController gameplay)
-                {
-                    gameplayForward = math.forward((quaternion)Quaternion.Euler(gameplay.rotation));
-                    var zoomRange = gameplay.zoomRange;
-                    gameplayZoom = math.clamp(gameplay.zoom, zoomRange.min, zoomRange.max);
-                    gameplayMinZoom = zoomRange.min;
-                }
-                else if (controller is Game.OrbitCameraController orbitController)
-                {
-                    var vcam = orbitController.virtualCamera as CinemachineVirtualCamera;
-                    var body = vcam?.GetCinemachineComponent<CinemachineOrbitalTransposer>();
-                    float3 offset = body != null ? (float3)body.m_FollowOffset : default;
-                    var zoomRange = orbitController.m_ZoomRange;
-                    offset.z = -math.clamp(orbitController.zoom, zoomRange.x, zoomRange.y);
-                    unfollowedOrbitEyeOffset = math.mul((quaternion)Quaternion.Euler(orbitController.rotation), offset);
                 }
                 startFOV = cam.fieldOfView;
                 _virtualCamera.m_Lens.FieldOfView = startFOV;
@@ -269,11 +218,10 @@ namespace FirstPersonCameraContinued
             {
                 // Photo mode's pivot is its eye and its zoom is its altitude. Place the
                 // eye at the saved height with the exit point on its forward ray.
-                float3 forward = math.forward(cinematicRotation);
-                if (math.abs(forward.y) < 0.0001f) return null;
-                float distance = (focus.Value.y - entryPivot.y) / forward.y;
+                if (math.abs(cinematicForward.y) < 0.0001f) return null;
+                float distance = (focus.Value.y - entryPivot.y) / cinematicForward.y;
                 if (!(distance > minFocusDistance && distance < maxFocusDistance)) return null;
-                float3 eye = (float3)focus.Value - forward * distance;
+                float3 eye = (float3)focus.Value - cinematicForward * distance;
                 eye.y = entryPivot.y;
                 // Predicting object collisions would update the game's shared collision smoothing.
                 if (cinematicTerrainRestriction == null || cinematicTerrainRestriction.enableObjectCollisions ||
@@ -283,57 +231,40 @@ namespace FirstPersonCameraContinued
                 if (math.any(clamped != eye) || !(eye.y <= terrainHeight + cinematicMaxHeight.Value))
                     return null;
 
-                startPosition = eye;
-                startRotation = cinematicRotation;
-                return (Vector3)startPosition;
+                return (Vector3)eye;
             }
 
-            if (entryController is Game.CameraController && TryResolveGameplayReturnPose(focus.Value, out var gameplayPivot, out var gameplayEye))
-            {
-                startPosition = gameplayEye;
-                return gameplayPivot;
-            }
+            if (entryController is Game.CameraController)
+                return ResolveGameplayReturnPivot(focus.Value);
 
-            if (!resumeNativeFollow && TryResolveUnfollowedOrbitReturnPose(focus.Value, out var orbitPivot, out var orbitEye))
-            {
-                startPosition = orbitEye;
-                return orbitPivot;
-            }
-
-            startPosition = entryPosition + (float3)(focus.Value - entryPivot);
-            return focus;
+            return resumeNativeFollow ? focus : ResolveUnfollowedOrbitReturnPivot(focus.Value);
         }
 
-        private bool TryResolveUnfollowedOrbitReturnPose(Vector3 focus, out Vector3 pivot, out float3 eye)
+        private Vector3 ResolveUnfollowedOrbitReturnPivot(Vector3 focus)
         {
-            pivot = focus;
-            eye = default;
             if (!entryOrbitInputEnabled || !(entryController is Game.OrbitCameraController orbit))
-                return false;
+                return focus;
 
             var restriction = orbit.GetComponent<Game.CinemachineRestrictToTerrain>();
             var orbitHeightOffset = typeof(Game.OrbitCameraController)
                 .GetField("kPivotVerticalOffset", BindingFlags.Static | BindingFlags.NonPublic)
                 ?.GetValue(null) as float?;
             if (restriction == null || !orbitHeightOffset.HasValue)
-                return false;
+                return focus;
 
-            pivot = restriction.ClampToTerrain(focus, true, out float terrainHeight);
+            var pivot = restriction.ClampToTerrain(focus, true, out float terrainHeight);
             pivot.y = terrainHeight + orbitHeightOffset.Value;
-            eye = restriction.ClampToTerrain((float3)pivot + unfollowedOrbitEyeOffset, restriction.m_RestrictToMapArea, out _);
-            return true;
+            return pivot;
         }
 
-        private bool TryResolveGameplayReturnPose(Vector3 focus, out Vector3 pivot, out float3 eye)
+        private static Vector3 ResolveGameplayReturnPivot(Vector3 focus)
         {
-            pivot = focus;
-            eye = default;
             var world = World.DefaultGameObjectInjectionWorld;
             var terrain = world?.GetExistingSystemManaged<TerrainSystem>();
-            if (terrain == null || !(gameplayZoom > 0f)) return false;
+            if (terrain == null) return focus;
 
             var heightData = terrain.GetHeightData();
-            if (!heightData.isCreated) return false;
+            if (!heightData.isCreated) return focus;
             var bounds = GameManager.instance.gameMode.IsEditor()
                 ? TerrainUtils.GetEditorCameraBounds(terrain, ref heightData)
                 : TerrainUtils.GetBounds(ref heightData);
@@ -357,16 +288,15 @@ namespace FirstPersonCameraContinued
 
             float3 surfacePivot = math.clamp(focus, bounds.min, bounds.max);
             surfacePivot.y = SampleSurface(surfacePivot);
-            pivot = math.clamp(surfacePivot, bounds.min, bounds.max);
+            return math.clamp(surfacePivot, bounds.min, bounds.max);
+        }
 
-            // Vanilla applies clearance at the eye separately from the height at the pivot.
-            float eyeOffset = gameplayMinZoom * 0.5f;
-            eye = (float3)pivot - gameplayForward * gameplayZoom;
-            eye.y += eyeOffset;
-            float minimumHeight = SampleSurface(eye) + eyeOffset + (gameplayZoom - gameplayMinZoom) * 0.1f;
-            float relativeHeight = (eye.y - minimumHeight) / gameplayZoom;
-            eye.y += (math.sqrt(relativeHeight * relativeHeight + 0.2f) - relativeHeight) * (0.5f * gameplayZoom);
-            return true;
+        internal void ReleaseToNativeCamera()
+        {
+            var native = _cameraUpdateSystem.activeCameraController?.virtualCamera;
+            float speed = math.clamp(Mod.FirstPersonModSettings?.TransitionSpeedFactor ?? 1.5f, 0.8f, 3f);
+            _nativeExitBlend.Request(_cameraUpdateSystem.activeCamera, native, 1.5f / speed);
+            _virtualCamera.Priority = 0;
         }
 
         /// <summary>
