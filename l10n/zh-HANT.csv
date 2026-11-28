@@ -126,5 +126,5 @@
 "FirstPersonCameraContinued.RandomFollow.SelectAll","全選"
 "FirstPersonCameraContinued.RandomFollow.DeselectAll","取消全選"
 "FirstPersonCameraContinued.RandomFollow.Start","開始"
-"Options.OPTION:FixTerrainClipping","Fix terrain clipping"
-"Options.OPTION_DESCRIPTION:FixTerrainClipping","Keep the ground and road cutouts visible near retaining walls and tunnels while following a person or vehicle. Changes take effect without restarting."
+"Options.OPTION:FixTerrainClipping","修正地形裁切"
+"Options.OPTION_DESCRIPTION:FixTerrainClipping","跟隨行人或車輛時，讓擋土牆及隧道附近的地面與道路開挖區域正常顯示。變更無須重新啟動遊戲即可生效。"

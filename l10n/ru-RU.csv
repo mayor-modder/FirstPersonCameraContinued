@@ -126,5 +126,5 @@
 "FirstPersonCameraContinued.RandomFollow.SelectAll","Выбрать всё"
 "FirstPersonCameraContinued.RandomFollow.DeselectAll","Снять выделение"
 "FirstPersonCameraContinued.RandomFollow.Start","Начать"
-"Options.OPTION:FixTerrainClipping","Fix terrain clipping"
-"Options.OPTION_DESCRIPTION:FixTerrainClipping","Keep the ground and road cutouts visible near retaining walls and tunnels while following a person or vehicle. Changes take effect without restarting."
+"Options.OPTION:FixTerrainClipping","Исправить отсечение рельефа"
+"Options.OPTION_DESCRIPTION:FixTerrainClipping","При слежении за человеком или транспортом земля и дорожные выемки у подпорных стен и тоннелей отображаются корректно. Изменения применяются без перезапуска игры."

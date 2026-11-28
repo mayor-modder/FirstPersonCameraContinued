@@ -126,5 +126,5 @@
 "FirstPersonCameraContinued.RandomFollow.SelectAll","Selecionar tudo"
 "FirstPersonCameraContinued.RandomFollow.DeselectAll","Desmarcar tudo"
 "FirstPersonCameraContinued.RandomFollow.Start","Iniciar"
-"Options.OPTION:FixTerrainClipping","Fix terrain clipping"
-"Options.OPTION_DESCRIPTION:FixTerrainClipping","Keep the ground and road cutouts visible near retaining walls and tunnels while following a person or vehicle. Changes take effect without restarting."
+"Options.OPTION:FixTerrainClipping","Corrigir os recortes do terreno"
+"Options.OPTION_DESCRIPTION:FixTerrainClipping","Ao seguir uma pessoa ou um veículo, o terreno e os recortes da estrada permanecem visíveis junto a muros de suporte e túneis. As alterações são aplicadas sem reiniciar o jogo."

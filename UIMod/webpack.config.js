@@ -5,12 +5,6 @@ const { CSSPresencePlugin } = require("./tools/css-presence");
 const TerserPlugin = require("terser-webpack-plugin");
 const gray = (text) => `\x1b[90m${text}\x1b[0m`;
 
-const CSII_USERDATAPATH = process.env.CSII_USERDATAPATH;
-
-if (!CSII_USERDATAPATH) {
-  throw "CSII_USERDATAPATH environment variable is not set, ensure the CSII Modding Toolchain is installed correctly";
-}
-
 const OUTPUT_DIR = process.env.FPC_UI_OUTPUT || path.join(__dirname, "build");
 
 const banner = `

@@ -4,12 +4,6 @@ $root = Split-Path $PSScriptRoot -Parent
 $file = 'MonoBehaviours/FirstPersonCameraController.cs'
 $source = Get-Content -LiteralPath (Join-Path $root $file) -Raw
 
-# Normalize private names so the same behavior checks can run against old code.
-function Normalize-CameraSource([string]$text) {
-    return $text.Replace('CaptureOrbitState(', 'CaptureCameraState(').Replace('restoreOrbitState', 'restoreCameraState')
-}
-$source = Normalize-CameraSource $source
-
 function Get-Method([string]$text, [string]$signature) {
     $start = $text.IndexOf($signature, [StringComparison]::Ordinal)
     if ($start -lt 0) { throw "Missing production method: $signature" }
@@ -319,9 +313,19 @@ Add-Type -ReferencedAssemblies $references -TypeDefinition ($blendHost.Replace('
 Write-Output 'Camera return checks passed: rider and free-camera exit, photo framing and fallback, native follow, deleted target, final frame and later sessions.'
 
 if ($VerifyPreviousWriterFails) {
-    $previous = (git -C $root show "5d90229:$file") -join "`n"
-    if ($LASTEXITCODE -ne 0) { throw 'Cannot read the local pre-polish camera source.' }
-    $oldUpdate = Get-Method $previous 'private void InternalUpdate('
+    # Frozen example of the former bug for the negative control.
+    $oldUpdate = @'
+        private void InternalUpdate( )
+        {
+            _transformer.Apply( );
+            _rig.Update( _model.Mode == CameraMode.Follow );
+
+            AudioManager.instance?.UpdateAudioListener( transform.position, _rig.RigTransform.rotation );
+            _cameraUpdateSystem.activeCameraController.rotation = _rig.RigTransform.rotation.eulerAngles;
+            _cameraUpdateSystem.activeCameraController.pivot = transform.position;
+            _cameraUpdateSystem.activeCameraController.zoom = 0f;
+        }
+'@
     $oldCode = $template.Replace('HOST_NAME', 'PreviousCameraReturnHost').Replace('PRODUCTION_CAPTURE', $capture).Replace('PRODUCTION_UPDATE', $oldUpdate)
     Add-Type -TypeDefinition $oldCode -IgnoreWarnings -WarningAction SilentlyContinue
     $failedForExpectedReason = $false
@@ -334,9 +338,36 @@ if ($VerifyPreviousWriterFails) {
 }
 
 if ($VerifyPreviousCaptureFails) {
-    $previous = (git -C $root show "9041217:$file") -join "`n"
-    if ($LASTEXITCODE -ne 0) { throw 'Cannot read the locally installed pre-fix camera source.' }
-    $oldCapture = Get-Method (Normalize-CameraSource $previous) 'private void CaptureCameraState('
+    # Frozen example of the former bug for the negative control.
+    $oldCapture = @'
+        private void CaptureCameraState()
+        {
+            if (restoreCameraState != null)
+                return;
+
+            var orbit = _cameraUpdateSystem.orbitCameraController;
+            var pivot = orbit.pivot;
+            var rotation = orbit.rotation;
+            var zoom = orbit.zoom;
+            var followedEntity = orbit.followedEntity;
+            var xOffset = orbit.xOffset;
+            var yOffset = orbit.yOffset;
+            var inputEnabled = orbit.inputEnabled;
+            restoreCameraState = () =>
+            {
+                if (orbit == null) return;
+                var world = World.DefaultGameObjectInjectionWorld;
+                orbit.followedEntity = world != null && world.IsCreated && world.EntityManager.Exists(followedEntity)
+                    ? followedEntity : Entity.Null;
+                orbit.pivot = pivot;
+                orbit.rotation = rotation;
+                orbit.zoom = zoom;
+                orbit.xOffset = xOffset;
+                orbit.yOffset = yOffset;
+                orbit.inputEnabled = inputEnabled;
+            };
+        }
+'@
     $oldCode = $template.Replace('HOST_NAME', 'PreviousCameraCaptureHost').Replace('PRODUCTION_CAPTURE', $oldCapture).Replace('PRODUCTION_UPDATE', $update)
     Add-Type -TypeDefinition $oldCode -IgnoreWarnings -WarningAction SilentlyContinue
     $failedForExpectedReason = $false
